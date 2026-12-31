@@ -57,6 +57,7 @@ struct Target {
         h = height;
         XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
         info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        if (scene) info.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
         info.format = format;
         info.width = w;
         info.height = h;
@@ -647,6 +648,8 @@ void PcVr::skip(App& app) {
     if (state_ && !state_->running) SDL_Delay(16);
 }
 
+bool PcVr::rendering() const { return state_ && state_->begun && state_->visible; }
+
 void PcVr::submit(App& app, int width, int height) {
     if (!state_ || !state_->begun) return;
     auto& s = *state_;
@@ -664,6 +667,16 @@ void PcVr::submit(App& app, int width, int height) {
             views[i].subImage = eye.render([&] {
                 app.renderer_.draw(s.eyeCamera(app.camera_, s.views[i]), eye.w, eye.h, app.renderSettings_);
                 s.laser(s.views[i], eye.w, eye.h);
+                if (i == 0) {
+                    // Mirror before releasing the image to OpenXR. Crop to the monitor aspect.
+                    const float fit = std::min(float(eye.w) / width, float(eye.h) / height);
+                    const int x = int((eye.w - width * fit) * 0.5f);
+                    const int y = int((eye.h - height * fit) * 0.5f);
+                    gl::Disable(GL_SCISSOR_TEST);
+                    gl::BindFramebuffer(GL_READ_FRAMEBUFFER, eye.fbo);
+                    gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+                    gl::BlitFramebuffer(x, y, eye.w - x, eye.h - y, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                }
             });
         }
         XrCompositionLayerProjection scene{XR_TYPE_COMPOSITION_LAYER_PROJECTION};

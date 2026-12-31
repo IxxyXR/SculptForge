@@ -59,4 +59,5 @@ from any side. The controller supplies the brush ray, including for queued dabs.
 The trigger clicks and drags on the panel. On the model it drives the active tool
 using the right controller's viewpoint. There is no pressure, second mouse button or scroll wheel yet.
 Desktop overlays can appear on the panel. Detached windows and native file dialogs remain on the monitor.
-The renderer draws the desktop and both eyes each frame, so start with a low triangle count.
+During stereo rendering the monitor mirrors a centre crop of the left eye. The
+controller panel is a separate OpenXR layer and does not appear in the mirror.

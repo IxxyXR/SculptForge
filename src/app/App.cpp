@@ -1870,7 +1870,12 @@ int App::run() {
         if (perf_.movingNow) // while the view moves, the floor tier draws fewer pixels; full resolution when it stops
             renderSettings_.resolutionScale = std::min(renderSettings_.resolutionScale, turbo_ ? std::min(motionResolution(), 0.75f) : motionResolution());
         hardwareProfileDrawStart();
-        drawSceneViews(fbW, fbH, samples); // the view, or both panes of a split view (SplitView.cpp)
+#ifdef SF_OPENXR
+        const bool mirrorEye = vr.rendering();
+#else
+        constexpr bool mirrorEye = false;
+#endif
+        if (!mirrorEye) drawSceneViews(fbW, fbH, samples);
         if (snapshotEnv && *snapshotEnv && (sm.moving || sm.releasing)) {
             // Three points of the stroke, and the end (the frame the last dab reached the screen).
             const double u = sm.moving ? (seconds() - sm.start) / double(options_.measureStroke) : 2.0;
@@ -1899,7 +1904,7 @@ int App::run() {
         // sign in the draw data) shows them unchanged: logged with the framebuffer the UI went to.
         // (SF_UI_PROBE=1 only: ten reads of the frame buffer wait for the GPU, which the frame's timing must not pay by default)
         static const bool probeEnabled = std::getenv("SF_UI_PROBE") != nullptr;
-        const bool probeUi = probeEnabled && SDL_GetTicks() < 20000 && fbW > 16 && fbH > 16;
+        const bool probeUi = !mirrorEye && probeEnabled && SDL_GetTicks() < 20000 && fbW > 16 && fbH > 16;
         GLint readFboBefore = 0;
         const int probeAt[5][2] = {{3, fbH - 4}, {fbW - 4, fbH - 4}, {3, 3}, {fbW - 4, 3}, {fbW / 2, fbH - 4}};
         GLubyte probeBefore[5][4] = {}, probeAfter[5][4] = {};
@@ -1908,8 +1913,10 @@ int App::run() {
             gl::BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
             for (int k = 0; k < 5; ++k) gl::ReadPixels(probeAt[k][0], probeAt[k][1], 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, probeBefore[k]);
         }
-        captureGlassBackdrop(fbW, fbH);
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        if (!mirrorEye) {
+            captureGlassBackdrop(fbW, fbH);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        }
         if (probeUi) {
             for (int k = 0; k < 5; ++k) gl::ReadPixels(probeAt[k][0], probeAt[k][1], 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, probeAfter[k]);
             gl::BindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(readFboBefore));

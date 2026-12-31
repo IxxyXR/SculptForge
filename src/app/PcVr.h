@@ -14,6 +14,7 @@ public:
     PcVr();
     ~PcVr();
     bool enabled() const { return bool(state_); }
+    bool rendering() const;
     void begin(App& app, int width, int height);
     void drawCursor() const;
     void submit(App& app, int width, int height);
