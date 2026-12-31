@@ -567,6 +567,9 @@ void PcVr::pointer(App& app, int width, int height) {
             s.held = false; // Retry a held press when the previous stroke finishes.
             return;
         }
+        // VR hover is a pick in its own right. A newly activated part can still
+        // be waiting for the desktop press that normally builds its BVH.
+        if (part.visible && !busy && app.doc_.bvhDirty) app.doc_.syncBvh();
         const bool onSurface = part.visible && !busy &&
             app.frontRaycast(glm::vec3(inverse * glm::vec4(origin, 1)), glm::normalize(glm::mat3(inverse) * direction),
                              app.renderSettings_.backfaceCulling, surface);
