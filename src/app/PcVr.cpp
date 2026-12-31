@@ -451,10 +451,11 @@ struct PcVr::State {
                 list.AddPolyline(points, count, IM_COL32(0, 0, 0, 155), ImDrawFlags_Closed, thickness + 2);
                 list.AddPolyline(points, count, ink, ImDrawFlags_Closed, thickness);
             };
-            ring(1, colour, 2.0f);
-            ring(falloff, IM_COL32(255, 255, 255, 165), 1.25f);
+            ring(1, colour, std::clamp(h * 0.0018f, 2.0f, 5.0f));
+            ring(falloff, IM_COL32(255, 255, 255, 205), 1.25f);
         }
-        list.AddCircleFilled(project(b), 6, colour);
+        // A solid endpoint can swallow the entire brush when pointing up close.
+        if (!showRing) list.AddCircleFilled(project(b), 6, colour);
         ImDrawData data;
         data.Valid = true;
         data.DisplaySize = {float(w), float(h)};
