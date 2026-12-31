@@ -118,6 +118,9 @@ struct PcVr::State {
     float panelHeight = 0, strokeDepth = 0;
     glm::vec3 anchor{}, ray{}, tip{};
     glm::quat heading{1, 0, 0, 0};
+    float scale = 1;
+    bool grabbing = false;
+    XrPosef lastLeft{}, lastRight{};
     glm::vec2 mouse{};
     int interval = 1;
 
@@ -269,7 +272,38 @@ struct PcVr::State {
         }
     }
 
+    void navigate(const XrPosef& a, const XrPosef& b, bool continuing) {
+        const auto span = vec(b.position) - vec(a.position);
+        const float width = glm::length(span);
+        if (width < 0.06f) return; // Rebase when the hands separate again.
+        if (continuing) {
+            const auto previous = vec(lastRight.position) - vec(lastLeft.position);
+            const float oldWidth = glm::length(previous);
+            const auto axis = span / width;
+            const glm::quat swing(previous / oldWidth, axis);
+            // The hand positions determine the swing. Average the remaining
+            // wrist rotation around the hand axis to recover the twist.
+            auto twist = [&](const XrPosef& now, const XrPosef& before) {
+                const auto q = rotation(now.orientation) * glm::conjugate(swing * rotation(before.orientation));
+                const float along = glm::dot(glm::vec3(q.x, q.y, q.z), axis);
+                return std::atan2(q.w < 0 ? -along : along, std::abs(q.w));
+            };
+            const auto turn = glm::angleAxis(twist(a, lastLeft) + twist(b, lastRight), axis) * swing;
+            const float next = std::clamp(scale * width / oldWidth, 0.05f, 50.0f);
+            const auto oldCentre = vec(lastLeft.position) + 0.5f * previous;
+            const auto centre = vec(a.position) + 0.5f * span;
+            anchor = centre + turn * (anchor - oldCentre) * (next / scale);
+            heading = glm::normalize(turn * heading);
+            scale = next;
+        }
+        lastLeft = a;
+        lastRight = b;
+        grabbing = true;
+    }
+
     void start(bool render) {
+        const bool continuing = grabbing && anchored;
+        grabbing = false;
         visible = showPanel = showRay = false;
         if (!running) return;
         XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
@@ -293,6 +327,7 @@ struct PcVr::State {
             const auto forward = rotation(views[0].pose.orientation) * glm::vec3(0, 0, -1);
             heading = glm::angleAxis(std::atan2(-forward.x, -forward.z), glm::vec3(0, 1, 0));
             anchor = head;
+            scale = 1;
             anchored = true;
         }
         if (phase != XR_SESSION_STATE_FOCUSED) return;
@@ -303,7 +338,7 @@ struct PcVr::State {
         const auto result = xrSyncActions(session, &sync);
         if (result == XR_SESSION_NOT_FOCUSED) return;
         XR_CALL(result);
-        auto pose = [&](XrAction action, XrSpace space, XrPosef& out) {
+        auto pose = [&](XrAction action, XrSpace space, XrPosef& out, bool requireTracking = false) {
             XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
             info.action = action;
             XrActionStatePose tracked{XR_TYPE_ACTION_STATE_POSE};
@@ -313,10 +348,25 @@ struct PcVr::State {
             XR_CALL(xrLocateSpace(space, local, frame.predictedDisplayTime, &location));
             constexpr auto flags = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
             if ((location.locationFlags & flags) != flags) return false;
+            constexpr auto trackedFlags = XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+            if (requireTracking && (location.locationFlags & trackedFlags) != trackedFlags) return false;
             out = location.pose;
             return true;
         };
         XrPosef hand{};
+        auto squeezed = [&](XrAction action) {
+            XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
+            info.action = action;
+            XrActionStateBoolean button{XR_TYPE_ACTION_STATE_BOOLEAN};
+            XR_CALL(xrGetActionStateBoolean(session, &info, &button));
+            return button.isActive && button.currentState;
+        };
+        if (squeezed(squeezeLeft) && squeezed(squeezeRight)) {
+            XrPosef other{};
+            if (pose(grip, left, hand, true) && pose(rightGrip, rightHand, other, true))
+                navigate(hand, other, continuing);
+            return; // Hide the panel and ray, ending any active pointer drag.
+        }
         if (pose(grip, left, hand)) {
             // Follow the grip position but keep text upright and facing the user.
             const auto centre = vec(hand.position) + glm::vec3(0, 0.16f, 0);
@@ -344,11 +394,11 @@ struct PcVr::State {
         XR_CALL(xrEndFrame(session, &info));
     }
 
-    // One desktop camera distance spans targetDepth metres. Keep the model fixed
-    // in local space as the user moves, retaining desktop orbit, framing and zoom.
+    // Invert the canvas transform for both the stereo views and the sculpt ray.
+    float unitsPerMetre(const Camera& camera) const { return camera.distance / (targetDepth * scale); }
     glm::quat basis(const Camera& camera) const { return camera.orientation() * glm::conjugate(heading); }
     glm::vec3 world(const Camera& camera, glm::vec3 p) const {
-        return camera.position() + basis(camera) * (p - anchor) * (camera.distance / targetDepth);
+        return camera.position() + basis(camera) * (p - anchor) * unitsPerMetre(camera);
     }
 
     Camera eyeCamera(const Camera& camera, const XrView& view) const {
@@ -513,7 +563,7 @@ void PcVr::pointer(App& app, int width, int height) {
                 }
                 s.strokeDepth = glm::dot(point - camera.position(), camera.forward());
                 s.overPanel = false;
-                s.tip = s.ray + dir * (distance * targetDepth / camera.distance);
+                s.tip = s.ray + dir * (distance / s.unitsPerMetre(camera));
             }
         }
     }
