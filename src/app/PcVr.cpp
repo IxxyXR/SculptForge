@@ -370,9 +370,11 @@ struct PcVr::State {
             return; // Hide the panel and ray, ending any active pointer drag.
         }
         if (pose(grip, left, hand)) {
-            // Keep the panel rigidly mounted above the grip in controller space.
-            const auto centre = vec(hand.position) + rotation(hand.orientation) * glm::vec3(0, 0.16f, 0);
-            panelPose = {hand.orientation, {centre.x, centre.y, centre.z}};
+            // Rotate about the panel centre. Its top edge points along grip-local -Z.
+            const auto gripRotation = rotation(hand.orientation);
+            const auto centre = vec(hand.position) + gripRotation * glm::vec3(0, 0.16f, 0);
+            const auto q = gripRotation * glm::angleAxis(glm::radians(-90.0f), glm::vec3(1, 0, 0));
+            panelPose = {{q.x, q.y, q.z, q.w}, {centre.x, centre.y, centre.z}};
             showPanel = true;
         }
         if (!pose(aim, right, hand)) return;
@@ -512,10 +514,11 @@ void PcVr::pointer(App& app, int width, int height) {
         const auto inv = glm::conjugate(rotation(s.panelPose.orientation));
         const auto o = inv * (s.ray - vec(s.panelPose.position));
         const auto d = inv * dir;
-        if (o.z > 0 && d.z < -0.001f) {
+        if (std::abs(d.z) > 0.001f && o.z * d.z < 0) {
             const float t = -o.z / d.z;
             const auto point = o + t * d;
-            p = {(0.5f + point.x / panelWidth) * width, (0.5f - point.y / s.panelHeight) * height};
+            const float x = o.z < 0 ? -point.x : point.x;
+            p = {(0.5f + x / panelWidth) * width, (0.5f - point.y / s.panelHeight) * height};
             // The empty canvas is a hole. Popups drawn over that hole still work.
             if (p.x >= 0 && p.y >= 0 && p.x < width && p.y < height &&
                 (s.down || control(p))) {
@@ -697,10 +700,16 @@ void PcVr::submit(App& app, int width, int height) {
                 ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             });
         }
+        // OpenXR quads are single-sided. Share the rendered image with a second
+        // face turned about local Y so labels read normally from either side.
+        auto back = ui;
+        const auto q = rotation(ui.pose.orientation) * glm::quat(0, 0, 1, 0);
+        back.pose.orientation = {q.x, q.y, q.z, q.w};
         const XrCompositionLayerBaseHeader* layers[] = {
             reinterpret_cast<const XrCompositionLayerBaseHeader*>(&scene),
-            reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ui)};
-        s.end(layers, s.showPanel ? 2 : 1);
+            reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ui),
+            reinterpret_cast<const XrCompositionLayerBaseHeader*>(&back)};
+        s.end(layers, s.showPanel ? 3 : 1);
     } catch (const std::exception& e) {
         SDL_Log("OpenXR submission failed: %s", e.what());
         gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
