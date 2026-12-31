@@ -29,6 +29,17 @@ If VR initialization fails, the editor continues on the desktop. Look for `OpenX
 Check that the runtime supports `XR_KHR_opengl_enable` and that the headset and editor use the same GPU.
 For console diagnostics, build and run RelWithDebInfo in place of Release.
 
+## Two-handed canvas navigation
+
+Hold both grip buttons to grab the canvas. Move your hands together to translate it,
+spread them apart to enlarge it, or bring them closer to shrink it. Turn the line
+between your hands or twist both wrists to rotate around the midpoint. Release either
+grip to leave the canvas in place. The panel and laser disappear during navigation.
+Release the trigger before starting a new stroke.
+
+Navigation changes only the VR view. Sculpting still uses the desktop camera for
+the final pick, so surfaces hidden from that camera may require a desktop orbit.
+
 ## Headset smoke test
 
 1. Open a small sphere. Lean sideways and check that the model stays in place with correct depth in each eye.
@@ -36,7 +47,10 @@ For console diagnostics, build and run RelWithDebInfo in place of Release.
 3. Aim the right ray at a menu, squeeze and release the trigger, then drag a brush slider. The cyan pointer should turn amber while pressed.
 4. Point through the empty centre or move the panel aside. Draw a short stroke on the front of the sphere and check its position on the monitor. Undo it.
 5. Open the runtime dashboard during a drag. Release the trigger and return. Check that the drag ended and a fresh press works.
-6. Resize the desktop window, check panel alignment again, then exit VR and verify normal desktop input.
+6. Hold both grips and combine translation, rotation and scale. Release one grip
+   and check the canvas stays still. Grab again at a different hand spacing and check
+   for jumps. Verify that the laser still ends on the mesh after scaling.
+7. Resize the desktop window, check panel alignment again, then exit VR and verify normal desktop input.
 
 ## Scope
 
