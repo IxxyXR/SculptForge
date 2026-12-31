@@ -104,9 +104,9 @@ struct Target {
 struct PcVr::State {
     XrInstance instance{};
     XrSession session{};
-    XrSpace local{}, left{}, right{};
+    XrSpace local{}, left{}, right{}, rightHand{};
     XrActionSet actions{};
-    XrAction grip{}, aim{}, select{};
+    XrAction grip{}, aim{}, select{}, rightGrip{}, squeezeLeft{}, squeezeRight{};
     XrSessionState phase{};
     XrFrameState frame{XR_TYPE_FRAME_STATE};
     XrView views[2]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
@@ -151,22 +151,30 @@ struct PcVr::State {
         action(grip, XR_ACTION_TYPE_POSE_INPUT, "panel");
         action(aim, XR_ACTION_TYPE_POSE_INPUT, "pointer");
         action(select, XR_ACTION_TYPE_BOOLEAN_INPUT, "click");
-        auto suggest = [&](const char* profile, const char* trigger) {
+        action(rightGrip, XR_ACTION_TYPE_POSE_INPUT, "right_grip");
+        action(squeezeLeft, XR_ACTION_TYPE_BOOLEAN_INPUT, "grab_left");
+        action(squeezeRight, XR_ACTION_TYPE_BOOLEAN_INPUT, "grab_right");
+        enum class Squeeze { None, Click, Value };
+        auto suggest = [&](const char* profile, const char* trigger, Squeeze squeeze) {
+            const bool analog = squeeze == Squeeze::Value;
             XrActionSuggestedBinding bindings[] = {
                 {grip, path("/user/hand/left/input/grip/pose")},
-                {aim, path("/user/hand/right/input/aim/pose")}, {select, path(trigger)}};
+                {aim, path("/user/hand/right/input/aim/pose")}, {select, path(trigger)},
+                {rightGrip, path("/user/hand/right/input/grip/pose")},
+                {squeezeLeft, path(analog ? "/user/hand/left/input/squeeze/value" : "/user/hand/left/input/squeeze/click")},
+                {squeezeRight, path(analog ? "/user/hand/right/input/squeeze/value" : "/user/hand/right/input/squeeze/click")}};
             XrInteractionProfileSuggestedBinding info{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
             info.interactionProfile = path(profile);
-            info.countSuggestedBindings = 3;
+            info.countSuggestedBindings = squeeze == Squeeze::None ? 3 : 6; // Simple controllers have no grip buttons.
             info.suggestedBindings = bindings;
             const auto result = xrSuggestInteractionProfileBindings(instance, &info);
             if (result != XR_ERROR_PATH_UNSUPPORTED) XR_CALL(result);
         };
-        suggest("/interaction_profiles/khr/simple_controller", "/user/hand/right/input/select/click");
-        suggest("/interaction_profiles/oculus/touch_controller", "/user/hand/right/input/trigger/value");
-        suggest("/interaction_profiles/microsoft/motion_controller", "/user/hand/right/input/trigger/value");
-        suggest("/interaction_profiles/valve/index_controller", "/user/hand/right/input/trigger/click");
-        suggest("/interaction_profiles/htc/vive_controller", "/user/hand/right/input/trigger/click");
+        suggest("/interaction_profiles/khr/simple_controller", "/user/hand/right/input/select/click", Squeeze::None);
+        suggest("/interaction_profiles/oculus/touch_controller", "/user/hand/right/input/trigger/value", Squeeze::Value);
+        suggest("/interaction_profiles/microsoft/motion_controller", "/user/hand/right/input/trigger/value", Squeeze::Click);
+        suggest("/interaction_profiles/valve/index_controller", "/user/hand/right/input/trigger/click", Squeeze::Value);
+        suggest("/interaction_profiles/htc/vive_controller", "/user/hand/right/input/trigger/click", Squeeze::Click);
         XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
         attach.countActionSets = 1;
         attach.actionSets = &actions;
@@ -175,6 +183,8 @@ struct PcVr::State {
         space.poseInActionSpace = identity;
         space.action = grip;
         XR_CALL(xrCreateActionSpace(session, &space, &left));
+        space.action = rightGrip;
+        XR_CALL(xrCreateActionSpace(session, &space, &rightHand));
         space.action = aim;
         XR_CALL(xrCreateActionSpace(session, &space, &right));
     }
