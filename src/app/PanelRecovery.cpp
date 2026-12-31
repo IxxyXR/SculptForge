@@ -154,7 +154,8 @@ void App::drawRecoveryCard(const ImVec2& /*center*/) {
     }
     const float s = uiScale_;
     // A finger screen: the screen inside its safe area (an upright phone has a narrow 3D view between its shelves).
-    const CanvasRect sc = touchLayout() ? safeRect() : wholeCanvasRect();
+    const auto display = ImGui::GetIO().DisplaySize;
+    const CanvasRect sc = vrPanel_ ? CanvasRect{0, 0, display.x, display.y} : touchLayout() ? safeRect() : wholeCanvasRect();
     const bool narrow = sc.w < 560.0f * s;
     const bool compact = sc.h < 560.0f * s; // a short screen (a phone held sideways): smaller title, no spare rows, buttons side by side
     const float w = narrow ? sc.w - 16.0f * s : std::min(520.0f * s, sc.w - 32.0f * s);
