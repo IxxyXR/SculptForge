@@ -368,14 +368,10 @@ struct PcVr::State {
             return; // Hide the panel and ray, ending any active pointer drag.
         }
         if (pose(grip, left, hand)) {
-            // Follow the grip position but keep text upright and facing the user.
-            const auto centre = vec(hand.position) + glm::vec3(0, 0.16f, 0);
-            const auto normal = head - centre;
-            if (glm::length(glm::vec2(normal.x, normal.z)) > 0.05f) {
-                auto q = glm::quatLookAtRH(-glm::normalize(normal), glm::vec3(0, 1, 0));
-                panelPose = {{q.x, q.y, q.z, q.w}, {centre.x, centre.y, centre.z}};
-                showPanel = true;
-            }
+            // Keep the panel rigidly mounted above the grip in controller space.
+            const auto centre = vec(hand.position) + rotation(hand.orientation) * glm::vec3(0, 0.16f, 0);
+            panelPose = {hand.orientation, {centre.x, centre.y, centre.z}};
+            showPanel = true;
         }
         if (!pose(aim, right, hand)) return;
         showRay = true;
