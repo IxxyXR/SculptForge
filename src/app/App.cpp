@@ -4075,7 +4075,9 @@ void App::drainStrokeDabs(double budgetSeconds) {
         const PathDab d = dabQueue_.pop();
         const auto dabStart = std::chrono::steady_clock::now();
         const bool wasRescaled = live && live->rescaled;
-        dabAt(d);
+        // A tracked controller can move between queuing and placing a dab, even on the main thread.
+        if (queuedViews_.empty()) dabAt(d);
+        else dabAt(d.x, d.y, d.pressure, d.stamp, d.roll, d.rollAngle, queuedView(d.number).get());
         ++placed;
         if (live && !wasRescaled && live->rescaled && slowWiden()) {
             live->resendLater = true;
@@ -4111,7 +4113,7 @@ void App::drainStrokeDabs(double budgetSeconds) {
     }
 }
 
-void App::dabAt(float x, float y, float pressure, bool stamp, bool roll, float rollAngle) {
+void App::dabAt(float x, float y, float pressure, bool stamp, bool roll, float rollAngle, const QueuedView* queued) {
     // (tests: SF_DAB_DELAY_MS slows every dab, on the stroke thread too, so a stroke is still draining when the next input comes)
     static const int delayMs = [] {
         const char* v = std::getenv("SF_DAB_DELAY_MS");
@@ -4139,7 +4141,7 @@ void App::dabAt(float x, float y, float pressure, bool stamp, bool roll, float r
     }
     std::vector<uint8_t>* hitProbe = dabView_ ? dabView_->hitProbe : strokeProbe_ ? strokeHitProbe_ : nullptr;
     if (hitProbe) hitProbe->push_back(1); // (0 below when the dab finds no surface)
-    const Camera cam = dabView_ ? dabView_->camera : partCamera(); // (a moved linked copy: its own space)
+    const Camera cam = dabView_ ? dabView_->camera : queued ? queued->camera : partCamera();
     const glm::vec2 pathPoint(x, y); // (before any scatter: the rake follows the stroke itself)
     const BrushRecipe* recipe = st.recipe;
     if (recipe && recipe->jitter > 0.0f && !roll) { // (a rolled tile stays on the strip)
@@ -4164,13 +4166,19 @@ void App::dabAt(float x, float y, float pressure, bool stamp, bool roll, float r
         dabAngle_ = s.angle;
     }
     // The dab's place and size (DabPick.h). Off the surface but the brush still over it (sliding over a silhouette, #84): the nearest surface within it.
-    const CanvasRect canvas = dabView_ ? dabView_->canvas : canvasRect();
+    const CanvasRect canvas = dabView_ ? dabView_->canvas : queued ? queued->canvas : canvasRect();
     DabPickFrom from;
     from.camera = cam, from.canvas = glm::vec4(canvas.x, canvas.y, canvas.w, canvas.h);
     from.x = x, from.y = y, from.radiusPx = st.radiusPx, from.worldRadius = st.worldRadius, from.scale = dabRadiusScale_;
     from.culling = st.backfaceCulling;
     DabPick picked;
-    if (!pickDabAt(from, [&](float cx, float cy, RayHit& h) { return dabView_ ? pickWith(*dabView_, cx, cy, h) : pick(cx, cy, h); }, &pickSmoother_, picked)) {
+    auto pickSample = [&](float cx, float cy, RayHit& h) {
+        if (!st.visible) return false;
+        glm::vec3 origin, dir;
+        cam.screenRay(cx - canvas.x, cy - canvas.y, canvas.w, canvas.h, origin, dir);
+        return frontRaycast(origin, dir, st.backfaceCulling, h);
+    };
+    if (!pickDabAt(from, pickSample, &pickSmoother_, picked)) {
         if (hitProbe) hitProbe->back() = 0;
         return;
     }

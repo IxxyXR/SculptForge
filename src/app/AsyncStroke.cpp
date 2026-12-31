@@ -507,7 +507,7 @@ void App::commitSolverBatch() {
 
 void App::queueDab(const PathDab& d) {
     dabQueue_.push(d);
-    if (!asyncStroke_) return;
+    if (!asyncStroke_ && !controllerCamera_) return;
     auto v = std::make_shared<QueuedView>(QueuedView{partCamera(), canvasRect(), dabSettings()});
     if (queuedViews_.empty() || !(*queuedViews_.back().second == *v)) queuedViews_.emplace_back(dabQueue_.given(), std::move(v));
 }
@@ -742,13 +742,6 @@ App::DabSettings App::dabSettings() const {
     st.vdmOwner = doc_.brushVdm;
     st.vdm = st.vdmOwner.get();
     return st;
-}
-
-bool App::pickWith(const DabView& view, float x, float y, RayHit& hit) const {
-    if (!view.settings.visible) return false;
-    glm::vec3 origin, dir;
-    view.camera.screenRay(x - view.canvas.x, y - view.canvas.y, view.canvas.w, view.canvas.h, origin, dir);
-    return frontRaycast(origin, dir, view.settings.backfaceCulling, hit); // (as it was when the dab was queued)
 }
 
 double App::pointerEventSeconds() const {

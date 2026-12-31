@@ -341,7 +341,9 @@ private:
     float airX_ = 0.0f, airY_ = 0.0f; // where it was pressed
     void strokeTo(float x, float y);
     // pressure < 0: strokePressure(). A Roll tile (core/RollStroke.h) is `roll`: its alpha turned by rollAngle, a whole tile.
-    void dabAt(float x, float y, float pressure = -1.0f, bool stamp = false, bool roll = false, float rollAngle = 0.0f);
+    struct QueuedView;
+    void dabAt(float x, float y, float pressure = -1.0f, bool stamp = false, bool roll = false, float rollAngle = 0.0f,
+               const QueuedView* queued = nullptr);
     std::atomic<int> testDabHang_{-1};    // a UI test's dab_hang: the dabs on the stroke thread until one hangs; 0: it hangs; -1: none does
     void dabAt(const PathDab& d) { dabAt(d.x, d.y, d.pressure, d.stamp, d.roll, d.rollAngle); }
     void endStroke();
@@ -544,6 +546,9 @@ private:
     Renderer renderer_;
     RenderSettings renderSettings_;
     Camera camera_;
+    // Tracked input can have its own viewpoint without moving the scene or the desktop lens.
+    std::optional<Camera> controllerCamera_;
+    const Camera& inputCamera() const { return controllerCamera_ ? *controllerCamera_ : camera_; }
     // Split view (SplitView.cpp, #171): the camera of the pane the pointer is not in, and that pane's auto-ortho flag.
     // The pointer's pane is always camera_ / canvasRect(): moving into the other pane swaps the two.
     Camera otherCamera_;
@@ -710,7 +715,6 @@ private:
     void commitSolverBatch();
     void finishStrokeNow();            // the rest of endStroke: undo step, timings
     void buildGhost();                 // per frame: the dabs not yet on the GPU, for the renderer's preview
-    bool pickWith(const DabView& view, float x, float y, RayHit& hit) const;
     // Where a screen ray meets the surface as the last dabs placed describe it (the ghost's estimate).
     bool ghostSurface(const glm::vec3& origin, const glm::vec3& dir, glm::vec3& at, glm::vec3& normal) const;
     PenPredictor penPredictor_;
@@ -3797,7 +3801,7 @@ private:
     // The view from inside the active Part (a moved linked copy, #94): camera_ with that Part's transform undone,
     // so rays, brush sizes and projections line up with its mesh (and symmetry is about its own axes). The same
     // as camera_ for a Part that isn't moved. partRay / partProject: canvasRay / gizmoProject in that space.
-    Camera partCamera() const { return camera_.inSpaceOf(doc_.activePartInfo().transform); }
+    Camera partCamera() const { return inputCamera().inSpaceOf(doc_.activePartInfo().transform); }
     void partRay(float x, float y, glm::vec3& origin, glm::vec3& dir) const;
     float canvasHeight() const { return canvasRect().h; }
     Renderer::Viewport canvasViewport(int fbWidth, int fbHeight) const; // the canvas (the pointer's pane) in framebuffer pixels
