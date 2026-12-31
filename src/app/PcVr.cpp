@@ -586,12 +586,10 @@ void PcVr::pointer(App& app, int width, int height) {
         brush.aspect = canvas.w / canvas.h;
         brush.distance = distance;
         brush.target = origin + direction * distance;
-        // Aim from the controller, but size pixels from the viewer. At the hit
-        // plane this gives the brush the same footprint as a camera at the head,
-        // even if the controller is only a few centimetres from the surface.
-        const auto head = 0.5f * (vec(s.views[0].pose.position) + vec(s.views[1].pose.position));
-        const float viewDistance = glm::length(s.tip - head) * s.unitsPerMetre(camera);
-        brush.fovY = 2 * std::atan2(viewDistance * std::tan(camera.fovY * 0.5f), distance);
+        // Match the scene camera's model units per pixel at its target plane.
+        // Grip navigation moves the entire canvas, including this brush footprint.
+        const float halfHeight = camera.distance * std::tan(camera.fovY * 0.5f);
+        brush.fovY = 2 * std::atan2(halfHeight, distance);
         // Fit the desktop brush cursor once per hit. Store offsets in tracking
         // space so both eyes see the same physical circle at the laser tip.
         if (!busy) s.ringOffsets.clear();

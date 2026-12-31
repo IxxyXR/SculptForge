@@ -47,6 +47,8 @@ Release the trigger before starting a new stroke.
 
 Navigation changes only the VR view. Aim the laser at the active part to sculpt
 from any side. The controller supplies the brush ray, including for queued dabs.
+The brush and its preview scale with the model. Enlarging the canvas also
+enlarges the ring in the headset, keeping its coverage of the surface unchanged.
 
 ## Headset smoke test
 
