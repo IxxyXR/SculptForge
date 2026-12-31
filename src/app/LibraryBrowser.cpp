@@ -1394,7 +1394,8 @@ void App::registerLibraryActions() {
 
 void App::drawLibraryBrowserUi() {
     thumbs_.pump(renderer_);
-    if (!cleanView_) libraryBrowser_.draw(*this, canvasRect()); // (Clean view hides the panel; its pop-ups below stay)
+    if (!cleanView_ && !(vrPanel_ && ImGui::GetTopMostPopupModal()))
+        libraryBrowser_.draw(*this, vrPanel_ ? shell_.canvas : canvasRect());
     drawPickers(*this);
 }
 

@@ -696,9 +696,11 @@ void App::drawPreview2027() {
     }
     const bool inFamily = doc_.activeBrush < 0 && !paintMode_ && !guidesMode_ && !faceGroupMode_ && !maskBrushActive();
     if (inFamily) p27_.last[size_t(ui2027::familyOf(brush_))] = brush_; // a brush picked any other way is the family's too
-    const CanvasRect canvas = clearOfOverlaidShelves(shell_.canvas); // (an iPad's side shelves lie over the canvas: the panels sit between them)
+    CanvasRect canvas = clearOfOverlaidShelves(shell_.canvas);
+    if (vrPanel_ && libraryBrowser_.open() && layout_.libraryBottom)
+        canvas.h -= LibraryBrowser::height(layout_, uiScale_);
     if (canvas.w <= 0.0f || canvas.h <= 0.0f) return;
-    p27_.axisRect = axisGizmoRect();
+    if (!vrPanel_) p27_.axisRect = axisGizmoRect();
     for (const BrushType bt : ui2027::familyBrushes(ui2027::familyOf(brush_))) brushThumbnail(int(bt)); // (made before the dock is opened)
     drawBackChip2027(canvas);
     if (!uiPrefs_.preview2027) return; // (it went back)
@@ -1467,7 +1469,7 @@ void App::drawToolShelf2027(const CanvasRect& canvas, float dockTop) {
     const float margin = (column ? 10.0f : 12.0f) * s;
     const bool away = moreSpace2027(); // more space: the shelf is away with every other panel (the pill below brings them back)
     column2027W_ = 0.0f;
-    if (!p27_.pocketInit && calm2027() && pocketCanvas(canvas, s)) { // a phone, upright: the Tool Shelf starts as its labeled "Tools" pill (a tap opens it)
+    if (!vrPanel_ && !p27_.pocketInit && calm2027() && pocketCanvas(canvas, s)) { // a phone, upright: the Tool Shelf starts as its labeled "Tools" pill (a tap opens it)
         p27_.pocketInit = true;
         uiPrefs_.preview2027Hidden |= 1;
     }
@@ -1569,11 +1571,11 @@ void App::drawToolShelf2027(const CanvasRect& canvas, float dockTop) {
     }
     const float tileW = 70.0f * s, pad = 8.0f * s, gap = 4.0f * s, headH = 22.0f * s;
     float tileH = 52.0f * s;
-    const bool oneColumn = touch && calm2027(); // (two columns stood over the model on a small tablet)
+    const bool oneColumn = (touch || vrPanel_) && calm2027();
     // The column runs to the bottom of the view, unless the bar is wide enough to reach under it: then it ends above the bar.
     const bool underDock = !column || (p27_.dock.w > 0.0f && p27_.dock.x < canvas.x + margin + 2.0f * pad + tileW + 4.0f * s);
     float bottom = underDock ? dockTop - 8.0f * s : canvas.y + canvas.h - 8.0f * s;
-    if (libH > 0.0f && layout_.libraryBottom) bottom = std::min(bottom, canvas.y + canvas.h - libH - 8.0f * s);
+    if (!vrPanel_ && libH > 0.0f && layout_.libraryBottom) bottom = std::min(bottom, canvas.y + canvas.h - libH - 8.0f * s);
     const float avail = std::max(0.0f, bottom - top - 2.0f * pad - headH - gap);
     int perCol = std::max(1, int(std::floor((avail + gap) / (tileH + gap))));
     const int tileCount = calm2027() ? kTileCount - 1 : kTileCount; // (calm: the Library is the dock's tile, one home)

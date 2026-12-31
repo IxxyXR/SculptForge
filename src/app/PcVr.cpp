@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/PcVr.h"
 #include "app/App.h"
-#include "app/Ui.h"
 #include "render/GL.h"
 
 #include <imgui_internal.h>
@@ -25,7 +24,8 @@ namespace sf {
 namespace {
 constexpr auto stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
 constexpr XrPosef identity{{0, 0, 0, 1}, {0, 0, 0}};
-constexpr float panelWidth = 0.53f;
+constexpr float panelWidth = 0.38f;
+constexpr int panelW = 704, panelH = 768;
 constexpr float targetDepth = 0.85f;
 
 void check(XrResult result, const char* operation) {
@@ -501,13 +501,6 @@ void PcVr::pointer(App& app, int width, int height) {
     const bool start = pressed && !s.held;
     s.held = pressed || !click.isActive;
     const auto dir = s.tip - s.ray;
-    const auto canvas = app.canvasRect();
-    const auto free = app.freeCanvasArea();
-    auto control = [&](glm::vec2 pos) {
-        return pos.x < canvas.x + free.x * canvas.w || pos.x >= canvas.x + free.z * canvas.w ||
-               pos.y < canvas.y + free.y * canvas.h || pos.y >= canvas.y + free.w * canvas.h ||
-               app.overViewNavigator(pos.x, pos.y) || ui::FloatingWindowAt({pos.x, pos.y});
-    };
     glm::vec2 p{};
     bool hit = false;
     if (s.showPanel && (!s.down || s.overPanel)) {
@@ -519,9 +512,7 @@ void PcVr::pointer(App& app, int width, int height) {
             const auto point = o + t * d;
             const float x = o.z < 0 ? -point.x : point.x;
             p = {(0.5f + x / panelWidth) * width, (0.5f - point.y / s.panelHeight) * height};
-            // The empty canvas is a hole. Popups drawn over that hole still work.
-            if (p.x >= 0 && p.y >= 0 && p.x < width && p.y < height &&
-                (s.down || control(p))) {
+            if (p.x >= 0 && p.y >= 0 && p.x < width && p.y < height) {
                 s.tip = s.ray + t * dir;
                 s.overPanel = hit = true;
             }
@@ -529,6 +520,7 @@ void PcVr::pointer(App& app, int width, int height) {
     }
     if (!hit && (!s.down || !s.overPanel)) {
         s.overPanel = false;
+        const auto canvas = app.canvasRect();
         const auto& camera = app.camera_;
         const auto origin = s.world(camera, s.ray);
         const auto direction = glm::normalize(s.basis(camera) * dir);
@@ -560,7 +552,7 @@ void PcVr::pointer(App& app, int width, int height) {
             release(app);
             return;
         }
-        if (!s.down && (!start || app.drag_ != App::Drag::None)) return;
+        if (!s.down && (!start || app.drag_ != App::Drag::None || ImGui::GetTopMostPopupModal())) return;
 
         // Only the panel uses SDL mouse events. Give the brush its own perspective
         // view along the laser. Transport the axes without adding controller roll.
@@ -576,6 +568,7 @@ void PcVr::pointer(App& app, int width, int height) {
         // and drag tools. Lens shift makes screenRay(p) reproduce the controller ray
         // even outside the desktop viewport or on the far side of the model.
         if (!s.down) {
+            const auto free = app.freeCanvasArea();
             p = {canvas.x + canvas.w * (free.x + free.z) * 0.5f,
                  canvas.y + canvas.h * (free.y + free.w) * 0.5f};
         } else {
@@ -630,11 +623,22 @@ void PcVr::drawCursor() const {
 }
 
 void PcVr::begin(App& app, int width, int height) {
+    app.vrPanel_ = false;
     if (!state_) return;
     try {
         if (state_->poll()) {
             state_->start(width > 0 && height > 0);
-            if (state_->showPanel) state_->panelHeight = panelWidth * height / width;
+            if (rendering()) {
+                // Use a dedicated logical display. The desktop canvas still supplies
+                // brush spacing and must not resize when the controller UI changes.
+                app.vrPanel_ = true;
+                width = int(std::round(panelW * app.uiScale_));
+                height = int(std::round(panelH * app.uiScale_));
+                auto& io = ImGui::GetIO();
+                io.DisplaySize = ImVec2(float(width), float(height));
+                io.DisplayFramebufferScale = ImVec2(float(2 * panelW) / width, float(2 * panelH) / height);
+                state_->panelHeight = panelWidth * height / width;
+            }
             pointer(app, width, height);
             return;
         }
@@ -688,7 +692,7 @@ void PcVr::submit(App& app, int width, int height) {
         scene.views = views;
         XrCompositionLayerQuad ui{XR_TYPE_COMPOSITION_LAYER_QUAD};
         if (s.showPanel) {
-            s.panel.create(s.session, s.format, width, height, false);
+            s.panel.create(s.session, s.format, 2 * panelW, 2 * panelH, false);
             ui.space = s.local;
             ui.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
             ui.eyeVisibility = XR_EYE_VISIBILITY_BOTH;

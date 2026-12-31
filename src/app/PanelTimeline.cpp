@@ -692,7 +692,8 @@ void App::drawTimelineUi() {
     // The strip: along the bottom of the canvas, or its top (Preferences > Interface > Timeline position, #63:
     // away from the brush shelf). At the top it sits below the top shelf (the canvas starts there) and what else
     // the canvas shows at its top (the axis gizmo, the update banner) moves down below it (timelineTopInset_).
-    CanvasRect c = clearOfOverlaidShelves(wholeCanvasRect());
+    if (vrPanel_ && !s.visible) return; // History remains available from the menu.
+    CanvasRect c = vrPanel_ ? shell_.canvas : clearOfOverlaidShelves(wholeCanvasRect());
     const float sc = uiScale_;
     const bool top = uiPrefs_.timelineTop;
     // The open Library takes the canvas's top (or bottom) edge: the strip moves off it, so it never covers the

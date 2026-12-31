@@ -2533,6 +2533,10 @@ void App::dispatchEvent(const SDL_Event& event) {
         const MacCtrlClickGuard leftStaysLeft(e); // (Ctrl+click is no right click for ImGui either: MacCtrlClick.h)
         ImGui_ImplSDL3_ProcessEvent(&e);
     }
+    // The controller panel has no sculptable area. Only the tracked ray may
+    // begin a model stroke while this UI is shown.
+    if (vrPanel_ && (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+                     e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_WHEEL)) return;
     const ImGuiIO& io = ImGui::GetIO();
     if (touchMouseEvent(e)) return; // a finger's press waits for a second finger; a gesture's stay off (Touch.cpp)
 
@@ -5094,7 +5098,7 @@ void App::drawUi() {
         drawNoiseWindow(); // Tool > Reshape > Noise > Make Noise (PanelNoise.cpp)
         drawDisplaceWindow(); // Tool > Reshape > Displacement Map (PanelDisplace.cpp)
         drawTimelineUi();  // the Sculpt Timeline strip, timelapse, proof mode HUD (PanelTimeline.cpp, ProofMode.cpp)
-        drawEdges(); // after the strips (the History strip's buttons stay over the top edge: Shell.cpp)
+        if (!vrPanel_) drawEdges(); // desktop viewport edge handles
     }
     pollAlphaFile();
     BrushAlpha::finishCreature(doc_.brushAlpha, false); // a Creature Skin alpha made in the background since the pick
@@ -5146,13 +5150,15 @@ void App::drawUi() {
     drawSculptableOverlay(); // Make sculptable: crop box, face landmarks (PanelSculptable.cpp)
     drawCaptureOverlay();    // Capture from view: the square, the result window (PanelKelvinlet.cpp)
     drawGradientOverlay();   // Line Gradient: the line and its end handles (LineGradient.cpp)
-    if (uiPrefs_.showAxes && !cleanView_ && !moreSpace2027()) drawCornerGizmo(); // X / Y / Z or the orientation widget in the canvas corner (#31, CornerGizmo.cpp)
-    drawSplitViewUi();                        // the divider and the lens chips of a split view (SplitView.cpp)
-    if (viewFigureOn() && !cleanView_ && !moreSpace2027()) drawViewFigure();
-    else if (!cleanView_ && !moreSpace2027()) drawViewFigureShowButton();
-    drawAirStrokeIndicator(); // Start strokes off the model is on (#62, Input.cpp)
-    drawBenchHint();          // the first look at the Bench tabs (PanelBenches.cpp)
-    drawFirstMovesHint();     // how to turn, zoom, move and undo, until the person has done it (Config.cpp)
+    if (!vrPanel_) {
+        if (uiPrefs_.showAxes && !cleanView_ && !moreSpace2027()) drawCornerGizmo();
+        drawSplitViewUi();
+        if (viewFigureOn() && !cleanView_ && !moreSpace2027()) drawViewFigure();
+        else if (!cleanView_ && !moreSpace2027()) drawViewFigureShowButton();
+        drawAirStrokeIndicator();
+        drawBenchHint();
+        drawFirstMovesHint();
+    }
     drawStartBar();           // the first start's interface choice, then its one question, just above it (PanelStartBar.cpp, PanelStartPick.cpp)
     drawViewportToast();
     drawUndoNote(); // "Material left the tray  Undo" and the like (Config.cpp)
@@ -5183,7 +5189,7 @@ void App::drawUi() {
     if (!sliderRing) sizeRingPreview_ = false;
     brushRingDrawn_ = false;
     if (((!ImGui::GetIO().WantCaptureMouse && !touchParked() && canvasRect().contains(mouse.x, mouse.y)) || drag_ == Drag::Stroke || sliderRing) && // (a lifted finger has no ring)
-        !hideBrushCursor_ && radial_.menu < 0 && !strokePopup_.open && drag_ != Drag::Select && drag_ != Drag::Guide && // (no ring under a pie or the stroke popup)
+        !vrPanel_ && !hideBrushCursor_ && radial_.menu < 0 && !strokePopup_.open && drag_ != Drag::Select && drag_ != Drag::Guide && // (no ring under a pie or the stroke popup)
         (!gradient_.armed || ctrlDown(inputMods()) || (inputMods() & SDL_KMOD_SHIFT)) && // (nor while a Line Gradient takes the drags)
         aiLinkStateValue() != 2 && aiLinkStateValue() != 4 && // (nor over a live-mode question: it is drawn above windows)
         (!ringOff || drag_ == Drag::Stroke || ctrlDown(inputMods())) &&

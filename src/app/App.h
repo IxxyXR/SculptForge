@@ -4114,6 +4114,7 @@ private:
     void pollAlphaFile();
     void rememberImportedAlpha(const std::string& path); // keeps a loaded image alpha in the Alpha picker (UiPrefs::importedAlphas)
     ShellGeometry shell_;      // this frame's regions (drawShell)
+    bool vrPanel_ = false;     // compact controller UI, independent of the desktop brush canvas
     // A shelf or tray folding or opening eases over kShellAnimSeconds (animateShell): the layout it is leaving, when it started
     // and what the last frame was (a change mid-way starts from there). Off with Reduce motion; UI tests only with `shell_motion on`.
     ShellGeometry shellFrom_, shellLast_;

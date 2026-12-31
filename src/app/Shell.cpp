@@ -1703,6 +1703,65 @@ CanvasRect App::clearOfOverlaidShelves(CanvasRect c) const {
     return {left, c.y, right - left, c.h};
 }
 
+// The controller has no model viewport. Keep the menu rows and the brush dock
+// across the panel, and pack the tool column, trays and edge shelves between them.
+static ShellGeometry controllerShell(const UiLayout& layout, ImVec2 size, float s, ShellMetrics metrics,
+                                     bool preview, bool calm) {
+    metrics.gap = 0;
+    metrics.windowW = 1440.0f * s; // Keep both trays available, even on a narrow panel.
+    UiLayout local = layout;
+    local.leftHanded = false;
+    auto g = computeShell(local, size.x, size.y, s, 0, metrics);
+    if (!g.shelves) return g;
+    const float tools = preview ? (calm ? 106.0f : 188.0f) * s : 0;
+    const float dock = preview ? (calm ? 76.0f : 156.0f) * s : 0;
+    const float top = g.benchBar.y + g.benchBar.h;
+    const float body = top + (g.topInHeader ? 0 : g.topShelf.h);
+    const float bottom = size.y - g.bottomShelf.h - g.console.h;
+    const float library = std::min(metrics.libraryH, std::max(0.0f, bottom - body - dock - 200 * s));
+    const float y = body + (layout.libraryBottom ? 0 : library);
+    const float end = bottom - dock - (layout.libraryBottom ? library : 0);
+    const float h = std::max(1.0f, end - y);
+    if (!g.topInHeader) g.topShelf = {0, top, size.x, g.topShelf.h};
+    g.bottomShelf = {0, size.y - g.bottomShelf.h, size.x, g.bottomShelf.h};
+    g.console = {0, g.bottomShelf.y - g.console.h, size.x, g.console.h};
+    // The floating brush controls use this rectangle as their coordinate system.
+    g.canvas = {0, body, size.x, bottom - body};
+    const float rail = g.railInHeader ? 0 : g.rightShelf.w;
+    const float available = size.x - tools - g.leftShelf.w - rail - g.leftDivider.w - g.rightDivider.w;
+    const float total = g.leftTray.w + g.rightTray.w;
+    const float left = total > 0 ? std::round(available * g.leftTray.w / total) : 0;
+    const float right = total > 0 ? available - left : 0;
+    float x = tools;
+    auto column = [&](CanvasRect& r, float w) {
+        r = {x, y, w, h};
+        x += w;
+    };
+    column(g.leftTray, left);
+    column(g.leftDivider, g.leftDivider.w);
+    column(g.leftShelf, g.leftShelf.w);
+    if (!g.railInHeader) column(g.rightShelf, rail);
+    column(g.rightDivider, g.rightDivider.w);
+    if (g.railInHeader) {
+        const int perRow = std::max(1, int((right / s - 6) / (metrics.headerCell + 2)));
+        const int rows = (metrics.headerRail + perRow - 1) / perRow;
+        g.rightShelf.h = (rows * metrics.headerRailRowH + (rows - 1) * 4 + 6) * s;
+    }
+    float header = y;
+    for (auto* row : {g.topInHeader ? &g.topShelf : nullptr, g.railInHeader ? &g.rightShelf : nullptr}) {
+        if (!row) continue;
+        *row = {x, header, right, row->h};
+        header += row->h;
+    }
+    g.rightTray = {x, header, right, std::max(1.0f, end - header)};
+    if (layout.leftHanded) {
+        for (auto* r : {&g.leftTray, &g.leftDivider, &g.leftShelf, &g.rightShelf, &g.rightDivider, &g.rightTray})
+            r->x = tools + size.x - r->x - r->w;
+        if (g.topInHeader) g.topShelf.x = g.rightTray.x;
+    }
+    return g;
+}
+
 void App::drawShell() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     applyPendingLayoutOp(); // (Revert / Reset / Import asked last frame)
@@ -1728,7 +1787,10 @@ void App::drawShell() {
             shell_ = computeShell(layout_, vp->Size.x, vp->Size.y, uiScale_, topInset(), shellMetrics());
         }
     }
-    animateShell(vp->Size);
+    if (vrPanel_) {
+        shell_ = controllerShell(layout_, vp->Size, uiScale_, shellMetrics(), uiPrefs_.preview2027, calm2027());
+        ImGui::GetBackgroundDrawList()->AddRectFilled({0, 0}, vp->Size, theme::u32(theme::shellBg));
+    } else animateShell(vp->Size);
     {
         const ImVec2 m = ImGui::GetIO().MousePos;
         g_focus = {};
@@ -1755,7 +1817,7 @@ void App::drawShell() {
     }
     if (cleanView_) return; // Clean view: only the 3D view (the pop-ups and overlays are drawn by the caller)
     drawLookChrome();
-    drawCanvasFrame();
+    if (!vrPanel_) drawCanvasFrame();
     if (sculptForgeLayout()) drawStatusBar(shell_);
     else drawTitleStrip(shell_);
     if (layout_.paletteBarVisible && !sculptForgeLayout()) drawPaletteBar(shell_);
