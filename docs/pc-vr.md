@@ -32,7 +32,8 @@ For console diagnostics, build and run RelWithDebInfo in place of Release.
 ## Controller panel
 
 The left grip carries a 38 cm wide panel. Its top edge tilts 90 degrees away
-from you in grip space. You can read and operate it from either side. The
+from you in grip space. Only the front has controls. The solid charcoal back
+blocks the laser so you cannot start a stroke through it. The
 panel uses its own compact layout, with the trays beside the tools and the
 stroke controls below. Move it out of the way to aim at the model.
 
@@ -51,9 +52,10 @@ from any side. The controller supplies the brush ray, including for queued dabs.
 
 1. Open a small sphere. Lean sideways and check that the model stays in place with correct depth in each eye.
 2. Raise your left hand. Roll and tilt the grip. Check that the panel stays fixed to it
-   and labels read normally on both faces. Check that the trays fill the former viewport.
+   and labels appear only on the front. Check that the trays fill the former viewport.
 3. Aim the right ray at a menu, squeeze and release the trigger, then drag a brush slider. The cyan pointer should turn amber while pressed.
-4. Flip the panel over and check the same slider from the back. Move the panel aside,
+4. Flip the panel over and check that pressing the trigger on the plain back neither
+   changes the slider nor sculpts through the panel. Move the panel aside,
    draw a short stroke on the front of the sphere and check its position on the monitor. Undo it.
 5. Open the runtime dashboard during a drag. Release the trigger and return. Check that the drag ended and a fresh press works.
 6. Hold both grips and combine translation, rotation and scale. Release one grip

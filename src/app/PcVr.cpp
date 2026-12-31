@@ -116,6 +116,7 @@ struct PcVr::State {
     bool running = false, begun = false, visible = false, anchored = false;
     bool showPanel = false, showRay = false, overPanel = false, down = false, held = true;
     XrPosef panelPose = identity;
+    bool panelBack = false;
     float panelHeight = 0;
     glm::vec3 strokePoint{};
     glm::vec3 anchor{}, ray{}, tip{};
@@ -375,6 +376,7 @@ struct PcVr::State {
             const auto centre = vec(hand.position) + gripRotation * glm::vec3(0, 0.16f, 0);
             const auto q = gripRotation * glm::angleAxis(glm::radians(-90.0f), glm::vec3(1, 0, 0));
             panelPose = {{q.x, q.y, q.z, q.w}, {centre.x, centre.y, centre.z}};
+            panelBack = (glm::conjugate(q) * (head - centre)).z < 0;
             showPanel = true;
         }
         if (!pose(aim, right, hand)) return;
@@ -503,18 +505,26 @@ void PcVr::pointer(App& app, int width, int height) {
     const auto dir = s.tip - s.ray;
     glm::vec2 p{};
     bool hit = false;
-    if (s.showPanel && (!s.down || s.overPanel)) {
+    if (s.showPanel) {
         const auto inv = glm::conjugate(rotation(s.panelPose.orientation));
         const auto o = inv * (s.ray - vec(s.panelPose.position));
         const auto d = inv * dir;
         if (std::abs(d.z) > 0.001f && o.z * d.z < 0) {
             const float t = -o.z / d.z;
             const auto point = o + t * d;
-            const float x = o.z < 0 ? -point.x : point.x;
-            p = {(0.5f + x / panelWidth) * width, (0.5f - point.y / s.panelHeight) * height};
+            p = {(0.5f + point.x / panelWidth) * width, (0.5f - point.y / s.panelHeight) * height};
             if (p.x >= 0 && p.y >= 0 && p.x < width && p.y < height) {
-                s.tip = s.ray + t * dir;
-                s.overPanel = hit = true;
+                if (s.panelBack || o.z < 0) {
+                    // The backing occludes the model but has no buttons or cursor.
+                    s.tip = s.ray + t * dir;
+                    s.overPanel = false;
+                    release(app);
+                    return;
+                }
+                if (!s.down || s.overPanel) {
+                    s.tip = s.ray + t * dir;
+                    s.overPanel = hit = true;
+                }
             }
         }
     }
@@ -698,22 +708,23 @@ void PcVr::submit(App& app, int width, int height) {
             ui.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
             ui.pose = s.panelPose;
             ui.size = {panelWidth, s.panelHeight};
-            ui.subImage = s.panel.render([] {
-                gl::ClearColor(0, 0, 0, 0);
+            // A quad is single-sided. Turn it toward the viewer on the back
+            // and clear to solid charcoal instead of drawing the controls.
+            if (s.panelBack) {
+                const auto q = rotation(ui.pose.orientation) * glm::quat(0, 0, 1, 0);
+                ui.pose.orientation = {q.x, q.y, q.z, q.w};
+            }
+            ui.subImage = s.panel.render([&] {
+                if (s.panelBack) gl::ClearColor(0.16f, 0.18f, 0.21f, 1.0f);
+                else gl::ClearColor(0, 0, 0, 0);
                 gl::Clear(GL_COLOR_BUFFER_BIT);
-                ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+                if (!s.panelBack) ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             });
         }
-        // OpenXR quads are single-sided. Share the rendered image with a second
-        // face turned about local Y so labels read normally from either side.
-        auto back = ui;
-        const auto q = rotation(ui.pose.orientation) * glm::quat(0, 0, 1, 0);
-        back.pose.orientation = {q.x, q.y, q.z, q.w};
         const XrCompositionLayerBaseHeader* layers[] = {
             reinterpret_cast<const XrCompositionLayerBaseHeader*>(&scene),
-            reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ui),
-            reinterpret_cast<const XrCompositionLayerBaseHeader*>(&back)};
-        s.end(layers, s.showPanel ? 3 : 1);
+            reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ui)};
+        s.end(layers, s.showPanel ? 2 : 1);
     } catch (const std::exception& e) {
         SDL_Log("OpenXR submission failed: %s", e.what());
         gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
