@@ -115,7 +115,8 @@ struct PcVr::State {
     bool running = false, begun = false, visible = false, anchored = false;
     bool showPanel = false, showRay = false, overPanel = false, down = false, held = true;
     XrPosef panelPose = identity;
-    float panelHeight = 0, strokeDepth = 0;
+    float panelHeight = 0;
+    glm::vec3 strokePoint{};
     glm::vec3 anchor{}, ray{}, tip{};
     glm::quat heading{1, 0, 0, 0};
     float scale = 1;
@@ -470,6 +471,12 @@ void mouseButton(SDL_Event& event, SDL_Window* window, glm::vec2 p, bool down) {
 
 void PcVr::release(App& app) {
     if (!state_->down) return;
+    if (app.controllerCamera_) {
+        app.onMouseUp();
+        app.controllerCamera_.reset();
+        state_->down = false;
+        return;
+    }
     SDL_Event event{};
     mouseButton(event, app.window_, state_->mouse, false);
     app.handleEvent(event);
@@ -517,51 +524,74 @@ void PcVr::pointer(App& app, int width, int height) {
         }
     }
     if (!hit && (!s.down || !s.overPanel)) {
+        s.overPanel = false;
         const auto& camera = app.camera_;
         const auto origin = s.world(camera, s.ray);
-        const auto direction = s.basis(camera) * dir;
-        if (app.doc_.parts.empty()) {
+        const auto direction = glm::normalize(s.basis(camera) * dir);
+        if (app.doc_.parts.empty() || canvas.w <= 0 || canvas.h <= 0) {
             release(app);
             return;
         }
         const auto& part = app.doc_.activePartInfo();
         const auto inverse = glm::inverse(part.transform);
         RayHit surface;
-        float distance = -1;
         const bool busy = app.solverBusy();
+        if (!s.down && start && (busy || app.strokeDraining() || app.holdingPointer_ || !app.drainQueue_.empty())) {
+            s.held = false; // Retry a held press when the previous stroke finishes.
+            return;
+        }
         const bool onSurface = part.visible && !busy &&
             app.frontRaycast(glm::vec3(inverse * glm::vec4(origin, 1)), glm::normalize(glm::mat3(inverse) * direction),
                              app.renderSettings_.backfaceCulling, surface);
-        if (onSurface) {
-            distance = glm::dot(glm::vec3(part.transform * glm::vec4(surface.position, 1)) - origin, direction);
+        // While the solver owns the mesh, continue along the ray at the last contact depth.
+        // The queued brush samples will raycast against the mesh when they are applied.
+        const auto contact = onSurface ? glm::vec3(part.transform * glm::vec4(surface.position, 1)) : s.strokePoint;
+        const float distance = glm::dot(contact - origin, direction);
+        if ((!onSurface && !s.down) || distance <= 0 || !part.visible) {
+            release(app);
+            return;
+        }
+        s.tip = s.ray + dir * (distance / s.unitsPerMetre(camera));
+        if (!pressed) {
+            release(app);
+            return;
+        }
+        if (!s.down && (!start || app.drag_ != App::Drag::None)) return;
+
+        // Only the panel uses SDL mouse events. Give the brush its own perspective
+        // view along the laser. Transport the axes without adding controller roll.
+        Camera brush;
+        brush.aspect = canvas.w / canvas.h;
+        brush.distance = distance;
+        brush.target = origin + direction * distance;
+        const auto previous = s.down ? app.controllerCamera_->orientation()
+                                     : s.basis(camera) * rotation(s.views[0].pose.orientation);
+        const auto forward = previous * glm::vec3(0, 0, -1);
+        brush.setOrientation(glm::quat(forward, direction) * previous);
+        // Integrate tangential travel for the existing pixel-based spacing, smoothing
+        // and drag tools. Lens shift makes screenRay(p) reproduce the controller ray
+        // even outside the desktop viewport or on the far side of the model.
+        if (!s.down) {
+            p = {canvas.x + canvas.w * (free.x + free.z) * 0.5f,
+                 canvas.y + canvas.h * (free.y + free.w) * 0.5f};
         } else {
-            // Keep the last surface depth while the solver owns the mesh.
-            // Jumping to the orbit centre between dabs would bend a stroke.
-            const float slope = glm::dot(direction, camera.forward());
-            const float depth = busy && s.down ? s.strokeDepth : camera.distance;
-            if (slope > 0.001f) distance = (depth - glm::dot(origin - camera.position(), camera.forward())) / slope;
+            const auto delta = glm::conjugate(brush.orientation()) * (brush.target - s.strokePoint);
+            p = s.mouse + glm::vec2(delta.x, -delta.y) / brush.worldPerPixel(brush.target, canvas.h);
         }
-        if (distance > 0) {
-            const auto point = origin + distance * direction;
-            const auto clip = camera.projection() * camera.view() * glm::vec4(point, 1);
-            if (clip.w > 0) {
-                p = {canvas.x + (1 + clip.x / clip.w) * canvas.w / 2,
-                     canvas.y + (1 - clip.y / clip.w) * canvas.h / 2};
-                hit = canvas.contains(p.x, p.y) && !control(p);
-                // The mouse tool will cast from the desktop camera. When the
-                // controller sees behind a fold, don't paint the nearer surface.
-                if (hit && !busy && (start || s.down)) {
-                    RayHit desktop;
-                    const bool picked = app.pick(p.x, p.y, desktop);
-                    hit = picked == onSurface && (!picked ||
-                        glm::length(glm::vec3(part.transform * glm::vec4(desktop.position, 1)) - point)
-                            < camera.distance * 0.001f);
-                }
-                s.strokeDepth = glm::dot(point - camera.position(), camera.forward());
-                s.overPanel = false;
-                s.tip = s.ray + dir * (distance / s.unitsPerMetre(camera));
-            }
+        brush.shift = {2 * (p.x - canvas.x) / canvas.w - 1, 1 - 2 * (p.y - canvas.y) / canvas.h};
+        app.controllerCamera_ = brush;
+        s.strokePoint = brush.target;
+        app.lastInputPen_ = false;
+        app.pointerEventNs_ = SDL_GetTicksNS();
+        if (!s.down) {
+            s.down = true;
+            app.onMouseDown(p.x, p.y, SDL_BUTTON_LEFT);
+        } else {
+            app.onMouseMove(p.x, p.y, p.x - s.mouse.x, p.y - s.mouse.y, false);
         }
+        app.pointerEventNs_ = 0;
+        s.mouse = p;
+        return;
     }
     if (!hit) {
         s.overPanel = false;

@@ -2414,6 +2414,9 @@ bool App::saveForBackground() {
 }
 
 void App::handleEvent(const SDL_Event& event) {
+    // Desktop pointer motion must not add samples to a controller stroke.
+    if (controllerCamera_ && (event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                              event.type == SDL_EVENT_MOUSE_BUTTON_UP || event.type == SDL_EVENT_MOUSE_WHEEL)) return;
 #ifdef SF_IOS
     windowVisibilityEvent(event);
     fitViewToWindow(); // (the keyboard, a return from the app switcher, a turn: SDL may leave its view at a swapped size)
