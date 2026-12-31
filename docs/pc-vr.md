@@ -1,8 +1,8 @@
 # Experimental PC VR
 
 This branch uses a Windows OpenXR runtime with desktop OpenGL (WGL), a stereo headset and two tracked controllers.
-The window still shows the normal editor. In the headset the scene is stereoscopic and the main window's ImGui
-controls appear on a transparent panel above your left grip. The panel stays upright and faces you.
+The headset shows the stereo scene and a two-sided control panel attached to the left grip.
+The desktop window mirrors the left eye during stereo rendering.
 
 ## Build and launch
 
@@ -29,6 +29,13 @@ If VR initialization fails, the editor continues on the desktop. Look for `OpenX
 Check that the runtime supports `XR_KHR_opengl_enable` and that the headset and editor use the same GPU.
 For console diagnostics, build and run RelWithDebInfo in place of Release.
 
+## Controller panel
+
+The left grip carries a 38 cm wide panel. Its top edge tilts 90 degrees away
+from you in grip space. You can read and operate it from either side. The
+panel uses its own compact layout, with the trays beside the tools and the
+stroke controls below. Move it out of the way to aim at the model.
+
 ## Two-handed canvas navigation
 
 Hold both grip buttons to grab the canvas. Move your hands together to translate it,
@@ -43,9 +50,11 @@ from any side. The controller supplies the brush ray, including for queued dabs.
 ## Headset smoke test
 
 1. Open a small sphere. Lean sideways and check that the model stays in place with correct depth in each eye.
-2. Raise your left hand. Roll and tilt the grip. The panel should rotate with it and stay fixed when you move your head.
+2. Raise your left hand. Roll and tilt the grip. Check that the panel stays fixed to it
+   and labels read normally on both faces. Check that the trays fill the former viewport.
 3. Aim the right ray at a menu, squeeze and release the trigger, then drag a brush slider. The cyan pointer should turn amber while pressed.
-4. Point through the empty centre or move the panel aside. Draw a short stroke on the front of the sphere and check its position on the monitor. Undo it.
+4. Flip the panel over and check the same slider from the back. Move the panel aside,
+   draw a short stroke on the front of the sphere and check its position on the monitor. Undo it.
 5. Open the runtime dashboard during a drag. Release the trigger and return. Check that the drag ended and a fresh press works.
 6. Hold both grips and combine translation, rotation and scale. Release one grip
    and check the canvas stays still. Grab again at a different hand spacing and check
