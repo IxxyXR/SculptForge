@@ -1,0 +1,613 @@
+// SculptForge - open source digital sculpting
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "app/PcVr.h"
+#include "app/App.h"
+#include "app/Ui.h"
+#include "render/GL.h"
+
+#include <imgui_internal.h>
+#include <imgui_impl_opengl3.h>
+#include <windows.h>
+#include <unknwn.h>
+#define XR_USE_PLATFORM_WIN32
+#define XR_USE_GRAPHICS_API_OPENGL
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+namespace sf {
+namespace {
+constexpr auto stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+constexpr XrPosef identity{{0, 0, 0, 1}, {0, 0, 0}};
+constexpr float panelWidth = 0.53f;
+constexpr float targetDepth = 0.85f;
+
+void check(XrResult result, const char* operation) {
+    if (XR_FAILED(result))
+        throw std::runtime_error(std::string(operation) + " returned " + std::to_string(result));
+}
+#define XR_CALL(call) check((call), #call)
+
+glm::vec3 vec(XrVector3f v) { return {v.x, v.y, v.z}; }
+glm::quat rotation(XrQuaternionf q) { return {q.w, q.x, q.y, q.z}; }
+
+struct Target {
+    XrSwapchain chain{};
+    std::vector<XrSwapchainImageOpenGLKHR> images;
+    int w = 0, h = 0;
+    GLuint fbo = 0, depth = 0;
+
+    void reset() {
+        if (fbo) gl::DeleteFramebuffers(1, &fbo);
+        if (depth) gl::DeleteRenderbuffers(1, &depth);
+        if (chain) xrDestroySwapchain(chain);
+        *this = Target{};
+    }
+
+    void create(XrSession session, int64_t format, int width, int height, bool scene) {
+        if (w == width && h == height) return;
+        reset();
+        w = width;
+        h = height;
+        XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        info.format = format;
+        info.width = w;
+        info.height = h;
+        info.sampleCount = info.faceCount = info.arraySize = info.mipCount = 1;
+        XR_CALL(xrCreateSwapchain(session, &info, &chain));
+        uint32_t count = 0;
+        XR_CALL(xrEnumerateSwapchainImages(chain, 0, &count, nullptr));
+        images.assign(count, XrSwapchainImageOpenGLKHR{XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR});
+        XR_CALL(xrEnumerateSwapchainImages(chain, count, &count,
+                                         reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())));
+        gl::GenFramebuffers(1, &fbo);
+        if (scene) {
+            gl::GenRenderbuffers(1, &depth);
+            gl::BindRenderbuffer(GL_RENDERBUFFER, depth);
+            gl::RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+            gl::BindRenderbuffer(GL_RENDERBUFFER, 0);
+        }
+    }
+
+    template<class Draw>
+    XrSwapchainSubImage render(Draw draw) {
+        uint32_t index = 0;
+        XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        XR_CALL(xrAcquireSwapchainImage(chain, &acquire, &index));
+        XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        wait.timeout = XR_INFINITE_DURATION;
+        XR_CALL(xrWaitSwapchainImage(chain, &wait));
+        gl::BindFramebuffer(GL_FRAMEBUFFER, fbo);
+        gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, images[index].image, 0);
+        if (depth) gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+        if (gl::CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            throw std::runtime_error("Incomplete OpenXR framebuffer");
+        gl::Viewport(0, 0, w, h);
+        gl::Disable(GL_SCISSOR_TEST);
+        draw();
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        gl::Flush();
+        XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        XR_CALL(xrReleaseSwapchainImage(chain, &release));
+        return {chain, {{0, 0}, {w, h}}, 0};
+    }
+};
+} // namespace
+
+struct PcVr::State {
+    XrInstance instance{};
+    XrSession session{};
+    XrSpace local{}, left{}, right{};
+    XrActionSet actions{};
+    XrAction grip{}, aim{}, select{};
+    XrSessionState phase{};
+    XrFrameState frame{XR_TYPE_FRAME_STATE};
+    XrView views[2]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    Target eyes[2], panel;
+    int64_t format = 0;
+    bool running = false, begun = false, visible = false, anchored = false;
+    bool showPanel = false, showRay = false, overPanel = false, down = false, held = true;
+    XrPosef panelPose = identity;
+    float panelHeight = 0, strokeDepth = 0;
+    glm::vec3 anchor{}, ray{}, tip{};
+    glm::quat heading{1, 0, 0, 0};
+    glm::vec2 mouse{};
+    int interval = 1;
+
+    ~State() {
+        if (running) SDL_GL_SetSwapInterval(interval);
+        for (auto& eye : eyes) eye.reset();
+        panel.reset();
+        if (session) xrDestroySession(session); // also destroys its spaces
+        if (actions) xrDestroyActionSet(actions);
+        if (instance) xrDestroyInstance(instance);
+    }
+
+    XrPath path(const char* name) {
+        XrPath p{};
+        XR_CALL(xrStringToPath(instance, name, &p));
+        return p;
+    }
+
+    void controls() {
+        XrActionSetCreateInfo set{XR_TYPE_ACTION_SET_CREATE_INFO};
+        std::strcpy(set.actionSetName, "desktop");
+        std::strcpy(set.localizedActionSetName, "Desktop");
+        XR_CALL(xrCreateActionSet(instance, &set, &actions));
+        auto action = [&](XrAction& a, XrActionType type, const char* name) {
+            XrActionCreateInfo info{XR_TYPE_ACTION_CREATE_INFO};
+            info.actionType = type;
+            std::strcpy(info.actionName, name);
+            std::strcpy(info.localizedActionName, name);
+            XR_CALL(xrCreateAction(actions, &info, &a));
+        };
+        action(grip, XR_ACTION_TYPE_POSE_INPUT, "panel");
+        action(aim, XR_ACTION_TYPE_POSE_INPUT, "pointer");
+        action(select, XR_ACTION_TYPE_BOOLEAN_INPUT, "click");
+        auto suggest = [&](const char* profile, const char* trigger) {
+            XrActionSuggestedBinding bindings[] = {
+                {grip, path("/user/hand/left/input/grip/pose")},
+                {aim, path("/user/hand/right/input/aim/pose")}, {select, path(trigger)}};
+            XrInteractionProfileSuggestedBinding info{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+            info.interactionProfile = path(profile);
+            info.countSuggestedBindings = 3;
+            info.suggestedBindings = bindings;
+            const auto result = xrSuggestInteractionProfileBindings(instance, &info);
+            if (result != XR_ERROR_PATH_UNSUPPORTED) XR_CALL(result);
+        };
+        suggest("/interaction_profiles/khr/simple_controller", "/user/hand/right/input/select/click");
+        suggest("/interaction_profiles/oculus/touch_controller", "/user/hand/right/input/trigger/value");
+        suggest("/interaction_profiles/microsoft/motion_controller", "/user/hand/right/input/trigger/value");
+        suggest("/interaction_profiles/valve/index_controller", "/user/hand/right/input/trigger/click");
+        suggest("/interaction_profiles/htc/vive_controller", "/user/hand/right/input/trigger/click");
+        XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
+        attach.countActionSets = 1;
+        attach.actionSets = &actions;
+        XR_CALL(xrAttachSessionActionSets(session, &attach));
+        XrActionSpaceCreateInfo space{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        space.poseInActionSpace = identity;
+        space.action = grip;
+        XR_CALL(xrCreateActionSpace(session, &space, &left));
+        space.action = aim;
+        XR_CALL(xrCreateActionSpace(session, &space, &right));
+    }
+
+    void init() {
+        const char* extension = XR_KHR_OPENGL_ENABLE_EXTENSION_NAME;
+        XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
+        std::strcpy(create.applicationInfo.applicationName, "SculptForge");
+        create.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+        create.enabledExtensionCount = 1;
+        create.enabledExtensionNames = &extension;
+        XR_CALL(xrCreateInstance(&create, &instance));
+        XrSystemGetInfo system{XR_TYPE_SYSTEM_GET_INFO};
+        system.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+        XrSystemId id{};
+        XR_CALL(xrGetSystem(instance, &system, &id));
+        PFN_xrGetOpenGLGraphicsRequirementsKHR requirements{};
+        XR_CALL(xrGetInstanceProcAddr(instance, "xrGetOpenGLGraphicsRequirementsKHR",
+                                      reinterpret_cast<PFN_xrVoidFunction*>(&requirements)));
+        XrGraphicsRequirementsOpenGLKHR limits{XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_KHR};
+        XR_CALL(requirements(instance, id, &limits));
+        GLint major = 0, minor = 0;
+        gl::GetIntegerv(0x821B, &major); // GL_MAJOR_VERSION
+        gl::GetIntegerv(0x821C, &minor);
+        if (XR_MAKE_VERSION(major, minor, 0) < limits.minApiVersionSupported)
+            throw std::runtime_error("OpenGL context below the runtime minimum");
+        XrGraphicsBindingOpenGLWin32KHR binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_WIN32_KHR};
+        binding.hDC = wglGetCurrentDC();
+        binding.hGLRC = wglGetCurrentContext();
+        XrSessionCreateInfo info{XR_TYPE_SESSION_CREATE_INFO};
+        info.next = &binding;
+        info.systemId = id;
+        XR_CALL(xrCreateSession(instance, &info, &session));
+        XrReferenceSpaceCreateInfo space{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+        space.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+        space.poseInReferenceSpace = identity;
+        XR_CALL(xrCreateReferenceSpace(session, &space, &local));
+        controls();
+        uint32_t count = 0;
+        XR_CALL(xrEnumerateSwapchainFormats(session, 0, &count, nullptr));
+        std::vector<int64_t> formats(count);
+        XR_CALL(xrEnumerateSwapchainFormats(session, count, &count, formats.data()));
+        // SculptForge writes display-encoded colours with GL_FRAMEBUFFER_SRGB disabled.
+        for (auto f : formats)
+            if (f == 0x8C43 || f == GL_RGBA8) { // GL_SRGB8_ALPHA8
+                format = f;
+                if (f == 0x8C43) break;
+            }
+        if (!format) throw std::runtime_error("No RGBA8 swapchain format");
+        XrViewConfigurationView config[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+        XR_CALL(xrEnumerateViewConfigurationViews(instance, id, stereo, 2, &count, config));
+        if (count != 2) throw std::runtime_error("Expected stereo views");
+        for (int i = 0; i < 2; ++i)
+            eyes[i].create(session, format, config[i].recommendedImageRectWidth, config[i].recommendedImageRectHeight, true);
+        SDL_GL_GetSwapInterval(&interval);
+    }
+
+    bool poll() {
+        for (;;) {
+            XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
+            const auto result = xrPollEvent(instance, &event);
+            if (result == XR_EVENT_UNAVAILABLE) return true;
+            XR_CALL(result);
+            if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) return false;
+            if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) anchored = false;
+            if (event.type != XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) continue;
+            phase = reinterpret_cast<const XrEventDataSessionStateChanged&>(event).state;
+            if (phase == XR_SESSION_STATE_READY) {
+                XrSessionBeginInfo info{XR_TYPE_SESSION_BEGIN_INFO};
+                info.primaryViewConfigurationType = stereo;
+                XR_CALL(xrBeginSession(session, &info));
+                running = true;
+                anchored = false;
+                SDL_GL_SetSwapInterval(0);
+            } else if (phase == XR_SESSION_STATE_STOPPING) {
+                XR_CALL(xrEndSession(session));
+                running = false;
+                SDL_GL_SetSwapInterval(interval);
+            } else if (phase == XR_SESSION_STATE_EXITING || phase == XR_SESSION_STATE_LOSS_PENDING) {
+                return false;
+            }
+        }
+    }
+
+    void start(bool render) {
+        visible = showPanel = showRay = false;
+        if (!running) return;
+        XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
+        XR_CALL(xrWaitFrame(session, &wait, &frame));
+        XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
+        XR_CALL(xrBeginFrame(session, &begin));
+        begun = true;
+        if (!render || !frame.shouldRender) return;
+        XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
+        locate.viewConfigurationType = stereo;
+        locate.displayTime = frame.predictedDisplayTime;
+        locate.space = local;
+        uint32_t count = 0;
+        XrViewState state{XR_TYPE_VIEW_STATE};
+        XR_CALL(xrLocateViews(session, &locate, &state, 2, &count, views));
+        constexpr auto valid = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+        if (count != 2 || (state.viewStateFlags & valid) != valid) return;
+        visible = true;
+        const auto head = 0.5f * (vec(views[0].pose.position) + vec(views[1].pose.position));
+        if (!anchored) {
+            const auto forward = rotation(views[0].pose.orientation) * glm::vec3(0, 0, -1);
+            heading = glm::angleAxis(std::atan2(-forward.x, -forward.z), glm::vec3(0, 1, 0));
+            anchor = head;
+            anchored = true;
+        }
+        if (phase != XR_SESSION_STATE_FOCUSED) return;
+        XrActiveActionSet active{actions, XR_NULL_PATH};
+        XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
+        sync.countActiveActionSets = 1;
+        sync.activeActionSets = &active;
+        const auto result = xrSyncActions(session, &sync);
+        if (result == XR_SESSION_NOT_FOCUSED) return;
+        XR_CALL(result);
+        auto pose = [&](XrAction action, XrSpace space, XrPosef& out) {
+            XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
+            info.action = action;
+            XrActionStatePose tracked{XR_TYPE_ACTION_STATE_POSE};
+            XR_CALL(xrGetActionStatePose(session, &info, &tracked));
+            if (!tracked.isActive) return false;
+            XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+            XR_CALL(xrLocateSpace(space, local, frame.predictedDisplayTime, &location));
+            constexpr auto flags = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+            if ((location.locationFlags & flags) != flags) return false;
+            out = location.pose;
+            return true;
+        };
+        XrPosef hand{};
+        if (pose(grip, left, hand)) {
+            // Follow the grip position but keep text upright and facing the user.
+            const auto centre = vec(hand.position) + glm::vec3(0, 0.16f, 0);
+            const auto normal = head - centre;
+            if (glm::length(glm::vec2(normal.x, normal.z)) > 0.05f) {
+                auto q = glm::quatLookAtRH(-glm::normalize(normal), glm::vec3(0, 1, 0));
+                panelPose = {{q.x, q.y, q.z, q.w}, {centre.x, centre.y, centre.z}};
+                showPanel = true;
+            }
+        }
+        if (!pose(aim, right, hand)) return;
+        showRay = true;
+        ray = vec(hand.position);
+        tip = ray + rotation(hand.orientation) * glm::vec3(0, 0, -1);
+    }
+
+    void end(const XrCompositionLayerBaseHeader** layers = nullptr, uint32_t count = 0) {
+        if (!begun) return;
+        XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO};
+        info.displayTime = frame.predictedDisplayTime;
+        info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        info.layerCount = count;
+        info.layers = layers;
+        begun = false;
+        XR_CALL(xrEndFrame(session, &info));
+    }
+
+    // One desktop camera distance spans targetDepth metres. Keep the model fixed
+    // in local space as the user moves, retaining desktop orbit, framing and zoom.
+    glm::quat basis(const Camera& camera) const { return camera.orientation() * glm::conjugate(heading); }
+    glm::vec3 world(const Camera& camera, glm::vec3 p) const {
+        return camera.position() + basis(camera) * (p - anchor) * (camera.distance / targetDepth);
+    }
+
+    Camera eyeCamera(const Camera& camera, const XrView& view) const {
+        Camera eye;
+        eye.distance = camera.distance;
+        eye.setOrientation(basis(camera) * rotation(view.pose.orientation));
+        eye.target = world(camera, vec(view.pose.position)) + eye.forward() * eye.distance;
+        const float l = std::tan(view.fov.angleLeft), r = std::tan(view.fov.angleRight);
+        const float b = std::tan(view.fov.angleDown), t = std::tan(view.fov.angleUp);
+        eye.fovY = 2 * std::atan((t - b) / 2);
+        eye.aspect = (r - l) / (t - b);
+        eye.shift = {-(r + l) / (r - l), -(t + b) / (t - b)};
+        return eye;
+    }
+
+    void laser(const XrView& view, int w, int h) const {
+        if (!showRay) return;
+        const auto inv = glm::conjugate(rotation(view.pose.orientation));
+        auto a = inv * (ray - vec(view.pose.position));
+        auto b = inv * (tip - vec(view.pose.position));
+        if (b.z >= -0.01f) return;
+        if (a.z >= -0.01f) a += (b - a) * ((-0.01f - a.z) / (b.z - a.z));
+        auto project = [&](glm::vec3 p) {
+            const auto& f = view.fov;
+            return ImVec2(w * (p.x / -p.z - std::tan(f.angleLeft)) / (std::tan(f.angleRight) - std::tan(f.angleLeft)),
+                          h * (std::tan(f.angleUp) - p.y / -p.z) / (std::tan(f.angleUp) - std::tan(f.angleDown)));
+        };
+        ImDrawList list(ImGui::GetDrawListSharedData());
+        list._ResetForNewFrame();
+        list.PushTextureID(ImGui::GetIO().Fonts->TexID);
+        list.PushClipRect({0, 0}, {float(w), float(h)});
+        const auto colour = down ? IM_COL32(255, 178, 50, 255) : IM_COL32(60, 225, 255, 255);
+        list.AddLine(project(a), project(b), colour, 2.0f);
+        list.AddCircleFilled(project(b), 6, colour);
+        ImDrawData data;
+        data.Valid = true;
+        data.DisplaySize = {float(w), float(h)};
+        data.FramebufferScale = {1, 1};
+        data.AddDrawList(&list);
+        ImGui_ImplOpenGL3_RenderDrawData(&data);
+    }
+};
+
+bool PcVr::requested() {
+    const char* env = std::getenv("SF_OPENXR");
+    return env && std::strcmp(env, "1") == 0;
+}
+
+PcVr::PcVr() {
+    if (!requested()) return;
+    try {
+        state_ = std::make_unique<State>();
+        state_->init();
+    } catch (const std::exception& e) {
+        SDL_Log("OpenXR unavailable: %s", e.what());
+        state_.reset();
+    }
+}
+PcVr::~PcVr() = default;
+
+namespace {
+void mouseButton(SDL_Event& event, SDL_Window* window, glm::vec2 p, bool down) {
+    event.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+    event.button.timestamp = SDL_GetTicksNS();
+    event.button.windowID = SDL_GetWindowID(window);
+    event.button.button = SDL_BUTTON_LEFT;
+    event.button.down = down;
+    event.button.clicks = 1;
+    event.button.x = p.x;
+    event.button.y = p.y;
+}
+} // namespace
+
+void PcVr::release(App& app) {
+    if (!state_->down) return;
+    SDL_Event event{};
+    mouseButton(event, app.window_, state_->mouse, false);
+    app.handleEvent(event);
+    state_->down = false;
+}
+
+void PcVr::pointer(App& app, int width, int height) {
+    auto& s = *state_;
+    if (!s.showRay) {
+        release(app);
+        s.held = true; // require a fresh press after tracking loss
+        return;
+    }
+    XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
+    info.action = s.select;
+    XrActionStateBoolean click{XR_TYPE_ACTION_STATE_BOOLEAN};
+    XR_CALL(xrGetActionStateBoolean(s.session, &info, &click));
+    const bool pressed = click.isActive && click.currentState;
+    const bool start = pressed && !s.held;
+    s.held = pressed || !click.isActive;
+    const auto dir = s.tip - s.ray;
+    const auto canvas = app.canvasRect();
+    const auto free = app.freeCanvasArea();
+    auto control = [&](glm::vec2 pos) {
+        return pos.x < canvas.x + free.x * canvas.w || pos.x >= canvas.x + free.z * canvas.w ||
+               pos.y < canvas.y + free.y * canvas.h || pos.y >= canvas.y + free.w * canvas.h ||
+               app.overViewNavigator(pos.x, pos.y) || ui::FloatingWindowAt({pos.x, pos.y});
+    };
+    glm::vec2 p{};
+    bool hit = false;
+    if (s.showPanel && (!s.down || s.overPanel)) {
+        const auto inv = glm::conjugate(rotation(s.panelPose.orientation));
+        const auto o = inv * (s.ray - vec(s.panelPose.position));
+        const auto d = inv * dir;
+        if (o.z > 0 && d.z < -0.001f) {
+            const float t = -o.z / d.z;
+            const auto point = o + t * d;
+            p = {(0.5f + point.x / panelWidth) * width, (0.5f - point.y / s.panelHeight) * height};
+            // The empty canvas is a hole. Popups drawn over that hole still work.
+            if (p.x >= 0 && p.y >= 0 && p.x < width && p.y < height &&
+                (s.down || control(p))) {
+                s.tip = s.ray + t * dir;
+                s.overPanel = hit = true;
+            }
+        }
+    }
+    if (!hit && (!s.down || !s.overPanel)) {
+        const auto& camera = app.camera_;
+        const auto origin = s.world(camera, s.ray);
+        const auto direction = s.basis(camera) * dir;
+        if (app.doc_.parts.empty()) {
+            release(app);
+            return;
+        }
+        const auto& part = app.doc_.activePartInfo();
+        const auto inverse = glm::inverse(part.transform);
+        RayHit surface;
+        float distance = -1;
+        const bool busy = app.solverBusy();
+        const bool onSurface = part.visible && !busy &&
+            app.frontRaycast(glm::vec3(inverse * glm::vec4(origin, 1)), glm::normalize(glm::mat3(inverse) * direction),
+                             app.renderSettings_.backfaceCulling, surface);
+        if (onSurface) {
+            distance = glm::dot(glm::vec3(part.transform * glm::vec4(surface.position, 1)) - origin, direction);
+        } else {
+            // Keep the last surface depth while the solver owns the mesh.
+            // Jumping to the orbit centre between dabs would bend a stroke.
+            const float slope = glm::dot(direction, camera.forward());
+            const float depth = busy && s.down ? s.strokeDepth : camera.distance;
+            if (slope > 0.001f) distance = (depth - glm::dot(origin - camera.position(), camera.forward())) / slope;
+        }
+        if (distance > 0) {
+            const auto point = origin + distance * direction;
+            const auto clip = camera.projection() * camera.view() * glm::vec4(point, 1);
+            if (clip.w > 0) {
+                p = {canvas.x + (1 + clip.x / clip.w) * canvas.w / 2,
+                     canvas.y + (1 - clip.y / clip.w) * canvas.h / 2};
+                hit = canvas.contains(p.x, p.y) && !control(p);
+                // The mouse tool will cast from the desktop camera. When the
+                // controller sees behind a fold, don't paint the nearer surface.
+                if (hit && !busy && (start || s.down)) {
+                    RayHit desktop;
+                    const bool picked = app.pick(p.x, p.y, desktop);
+                    hit = picked == onSurface && (!picked ||
+                        glm::length(glm::vec3(part.transform * glm::vec4(desktop.position, 1)) - point)
+                            < camera.distance * 0.001f);
+                }
+                s.strokeDepth = glm::dot(point - camera.position(), camera.forward());
+                s.overPanel = false;
+                s.tip = s.ray + dir * (distance * targetDepth / camera.distance);
+            }
+        }
+    }
+    if (!hit) {
+        s.overPanel = false;
+        release(app);
+        return;
+    }
+    SDL_Event motion{};
+    motion.type = SDL_EVENT_MOUSE_MOTION;
+    motion.motion.timestamp = SDL_GetTicksNS();
+    motion.motion.windowID = SDL_GetWindowID(app.window_);
+    motion.motion.state = s.down ? SDL_BUTTON_LMASK : 0;
+    motion.motion.x = p.x;
+    motion.motion.y = p.y;
+    motion.motion.xrel = p.x - s.mouse.x;
+    motion.motion.yrel = p.y - s.mouse.y;
+    s.mouse = p;
+    app.handleEvent(motion);
+    if (start) {
+        SDL_Event button{};
+        mouseButton(button, app.window_, p, true);
+        app.handleEvent(button);
+        s.down = true;
+    } else if (!pressed) release(app);
+}
+
+void PcVr::drawCursor() const {
+    if (!state_ || !state_->showRay || !state_->showPanel || !state_->overPanel) return;
+    const ImVec2 p(state_->mouse.x, state_->mouse.y);
+    auto* list = ImGui::GetForegroundDrawList();
+    list->AddCircleFilled(p, 6, IM_COL32(0, 0, 0, 220));
+    list->AddCircleFilled(p, 4, state_->down ? IM_COL32(255, 178, 50, 255) : IM_COL32(60, 225, 255, 255));
+}
+
+void PcVr::begin(App& app, int width, int height) {
+    if (!state_) return;
+    try {
+        if (state_->poll()) {
+            state_->start(width > 0 && height > 0);
+            if (state_->showPanel) state_->panelHeight = panelWidth * height / width;
+            pointer(app, width, height);
+            return;
+        }
+    } catch (const std::exception& e) {
+        SDL_Log("OpenXR frame failed: %s", e.what());
+    }
+    release(app);
+    state_.reset();
+}
+
+void PcVr::skip(App& app) {
+    begin(app, 0, 0);
+    submit(app, 0, 0);
+    if (state_ && !state_->running) SDL_Delay(16);
+}
+
+void PcVr::submit(App& app, int width, int height) {
+    if (!state_ || !state_->begun) return;
+    auto& s = *state_;
+    try {
+        if (!s.visible) {
+            s.end();
+            return;
+        }
+        XrCompositionLayerProjectionView views[2]{{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
+                                                  {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
+        for (int i = 0; i < 2; ++i) {
+            auto& eye = s.eyes[i];
+            views[i].pose = s.views[i].pose;
+            views[i].fov = s.views[i].fov;
+            views[i].subImage = eye.render([&] {
+                app.renderer_.draw(s.eyeCamera(app.camera_, s.views[i]), eye.w, eye.h, app.renderSettings_);
+                s.laser(s.views[i], eye.w, eye.h);
+            });
+        }
+        XrCompositionLayerProjection scene{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+        scene.space = s.local;
+        scene.viewCount = 2;
+        scene.views = views;
+        XrCompositionLayerQuad ui{XR_TYPE_COMPOSITION_LAYER_QUAD};
+        if (s.showPanel) {
+            s.panel.create(s.session, s.format, width, height, false);
+            ui.space = s.local;
+            ui.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+            ui.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+            ui.pose = s.panelPose;
+            ui.size = {panelWidth, s.panelHeight};
+            ui.subImage = s.panel.render([] {
+                gl::ClearColor(0, 0, 0, 0);
+                gl::Clear(GL_COLOR_BUFFER_BIT);
+                ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            });
+        }
+        const XrCompositionLayerBaseHeader* layers[] = {
+            reinterpret_cast<const XrCompositionLayerBaseHeader*>(&scene),
+            reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ui)};
+        s.end(layers, s.showPanel ? 2 : 1);
+    } catch (const std::exception& e) {
+        SDL_Log("OpenXR submission failed: %s", e.what());
+        gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+        release(app);
+        state_.reset();
+    }
+    gl::Viewport(0, 0, width, height);
+}
+} // namespace sf

@@ -216,6 +216,7 @@ struct StudioSignInJob; // PanelAi.cpp: the studio sign-in on a worker (ai/Oidc.
 void wakeMainLoop();
 
 class App {
+    friend class PcVr;
     friend class Demo;
     // classic shell modules (see ui-spec): they read and drive the app's state directly.
     friend class LibraryBrowser;

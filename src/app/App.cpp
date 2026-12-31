@@ -12,6 +12,9 @@
 #include "core/LoadedValues.h"
 #include "app/FlyNav.h"
 #include "app/App.h"
+#ifdef SF_OPENXR
+#include "app/PcVr.h"
+#endif
 #include "app/DabPick.h"
 #include "app/SoftKeyboard.h"
 #include "ai/Http.h"
@@ -307,7 +310,18 @@ bool App::init(const AppOptions& options) {
             }
         }
     }
-    glContext_ = sharedContext_ ? sharedContext_ : SDL_GL_CreateContext(window_);
+    glContext_ = sharedContext_;
+#ifdef SF_OPENXR
+    // Some runtimes need a newer context. Keep the normal desktop fallback.
+    if (!glContext_ && PcVr::requested()) {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+        glContext_ = SDL_GL_CreateContext(window_);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    }
+#endif
+    if (!glContext_) glContext_ = SDL_GL_CreateContext(window_);
     if (!glContext_) {
 #if defined(SF_IOS)
         startError_ = std::string("OpenGL ES 3.0 is not available: ") + SDL_GetError();
@@ -1409,7 +1423,13 @@ int App::run() {
     const char* verifyEnv = std::getenv("SF_MEASURE_VERIFY");
     const bool verify = verifyEnv && *verifyEnv && *verifyEnv != '0';
     const char* snapshotEnv = std::getenv("SF_MEASURE_SNAPSHOT");
+#ifdef SF_OPENXR
+    PcVr vr;
+#endif
     while (running_) {
+#ifdef SF_OPENXR
+        if (vr.enabled()) draw = true; // poll session events even when the desktop is idle
+#endif
         crashlog::beat(); // (CrashLog.h: a loop that stops turning is a hang, and the log says so)
         if (mainWindowHidden_) splashCheckpoint(); // (before the first frame: restoring panel windows and the first frame can be slow too)
         const double t0 = seconds();
@@ -1774,6 +1794,9 @@ int App::run() {
         SDL_GetWindowSizeInPixels(window_, &fbW, &fbH);
         SDL_GetWindowSize(window_, &winW, &winH);
         if (fbW <= 0 || fbH <= 0) {
+#ifdef SF_OPENXR
+            vr.skip(*this);
+#endif
             draw = false; // minimised: the next event (restore) draws again
             tickSelfUpdate();
             continue;
@@ -1798,6 +1821,9 @@ int App::run() {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         keepImGuiOnPen();
+#ifdef SF_OPENXR
+        vr.begin(*this, winW, winH);
+#endif
         ImGui::NewFrame();
         if (macmenu::takePreferencesRequest()) // the macOS app menu's Preferences... (MacAppMenu.h)
             if (const Action* a = actions().find("ui.palette.preferences"); a && a->run) {
@@ -1807,6 +1833,9 @@ int App::run() {
         drawUi();
         liftFieldOverKeyboard(); // (a floating window's field under the on-screen keyboard: SoftKeyboard.h)
         drawHardwareProfileOverlay();
+#ifdef SF_OPENXR
+        vr.drawCursor();
+#endif
         ImGui::Render();
         logUiDrop(fbW, fbH);
         whatsNewAfterRender();
@@ -1899,6 +1928,9 @@ int App::run() {
                         dd ? double(dd->DisplaySize.y) : 0.0, unsigned(gl::GetError()));
             }
         }
+#ifdef SF_OPENXR
+        vr.submit(*this, fbW, fbH);
+#endif
         hardwareProfileFrameEnd();
         if (proof_) proofBeforeSwap(fbW, fbH); // Help > Benchmark: timing, video capture, the scripted pointer
         if (take_) takeBeforeSwap(fbW, fbH);   // --benchmark-script: the same for a take

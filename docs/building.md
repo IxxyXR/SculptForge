@@ -1,6 +1,6 @@
 # Building from source
 
-Back to the [README](../README.md).
+Back to the [README](../README.md). For experimental Windows headset support, see [PC VR](pc-vr.md).
 
 Requirements: Git, CMake 3.24+, a C++20 compiler (GCC 11+, Clang 14+, Xcode 15+ or Visual Studio 2022) and
 Python 3 for the tools and some tests. The first configure downloads Dear ImGui, GLM, (if it isn't installed
