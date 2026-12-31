@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/PcVr.h"
 #include "app/App.h"
+#include "core/SurfaceCursor.h"
 #include "render/GL.h"
 
 #include <imgui_internal.h>
@@ -119,6 +120,10 @@ struct PcVr::State {
     bool panelBack = false;
     float panelHeight = 0;
     glm::vec3 strokePoint{};
+    static constexpr int ringSegments = 64;
+    std::vector<glm::vec3> ringOffsets;
+    float falloff = 0;
+    bool showRing = false;
     glm::vec3 anchor{}, ray{}, tip{};
     glm::quat heading{1, 0, 0, 0};
     float scale = 1;
@@ -307,7 +312,7 @@ struct PcVr::State {
     void start(bool render) {
         const bool continuing = grabbing && anchored;
         grabbing = false;
-        visible = showPanel = showRay = false;
+        visible = showPanel = showRay = showRing = false;
         if (!running) return;
         XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
         XR_CALL(xrWaitFrame(session, &wait, &frame));
@@ -434,6 +439,21 @@ struct PcVr::State {
         list.PushClipRect({0, 0}, {float(w), float(h)});
         const auto colour = down ? IM_COL32(255, 178, 50, 255) : IM_COL32(60, 225, 255, 255);
         list.AddLine(project(a), project(b), colour, 2.0f);
+        if (showRing && !ringOffsets.empty()) {
+            auto ring = [&](float fraction, ImU32 ink, float thickness) {
+                ImVec2 points[ringSegments];
+                int count = 0;
+                for (const auto& offset : ringOffsets) {
+                    const auto p = b + inv * (offset * fraction);
+                    if (p.z >= -0.01f) return;
+                    points[count++] = project(p);
+                }
+                list.AddPolyline(points, count, IM_COL32(0, 0, 0, 155), ImDrawFlags_Closed, thickness + 2);
+                list.AddPolyline(points, count, ink, ImDrawFlags_Closed, thickness);
+            };
+            ring(1, colour, 2.0f);
+            ring(falloff, IM_COL32(255, 255, 255, 165), 1.25f);
+        }
         list.AddCircleFilled(project(b), 6, colour);
         ImDrawData data;
         data.Valid = true;
@@ -558,6 +578,31 @@ void PcVr::pointer(App& app, int width, int height) {
             return;
         }
         s.tip = s.ray + dir * (distance / s.unitsPerMetre(camera));
+        Camera brush;
+        brush.aspect = canvas.w / canvas.h;
+        brush.distance = distance;
+        brush.target = origin + direction * distance;
+        // Fit the desktop brush cursor once per hit. Store offsets in tracking
+        // space so both eyes see the same physical circle at the laser tip.
+        if (!busy) s.ringOffsets.clear();
+        if (onSurface && !app.doc_.bvhDirty && app.previewLod_ < 0) {
+            const float partScale = glm::length(glm::vec3(part.transform[0]));
+            const float radius = app.worldSize_ && app.worldRadius_ > 0 ? app.worldRadius_ :
+                app.radiusPx_ * brush.worldPerPixel(brush.target, canvas.h) / partScale;
+            if (radius > 0 && std::isfinite(radius)) {
+                const auto normal = surfaceCursorNormal(app.doc_.mesh, app.doc_.bvh, surface, radius);
+                surfaceCursorCircle(glm::vec3(0), normal, radius, State::ringSegments, s.ringOffsets);
+                const auto toLocal = glm::conjugate(s.basis(camera));
+                const auto toWorld = glm::mat3(part.transform) / s.unitsPerMetre(camera);
+                for (auto& offset : s.ringOffsets) offset = toLocal * (toWorld * offset);
+                s.falloff = focalRingFraction(app.focalShift_);
+                s.showRing = true;
+            }
+        } else if (busy && s.down) {
+            // Use the previous footprint while the stroke solver owns the mesh.
+            s.showRing = true;
+        }
+        if (app.uiPrefs_.hideRingWhileStroking && pressed) s.showRing = false;
         if (!pressed) {
             release(app);
             return;
@@ -566,10 +611,6 @@ void PcVr::pointer(App& app, int width, int height) {
 
         // Only the panel uses SDL mouse events. Give the brush its own perspective
         // view along the laser. Transport the axes without adding controller roll.
-        Camera brush;
-        brush.aspect = canvas.w / canvas.h;
-        brush.distance = distance;
-        brush.target = origin + direction * distance;
         const auto previous = s.down ? app.controllerCamera_->orientation()
                                      : s.basis(camera) * rotation(s.views[0].pose.orientation);
         const auto forward = previous * glm::vec3(0, 0, -1);
