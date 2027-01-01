@@ -108,7 +108,8 @@ struct PcVr::State {
     XrSession session{};
     XrSpace local{}, left{}, right{}, rightHand{};
     XrActionSet actions{};
-    XrAction grip{}, aim{}, select{}, rightGrip{}, squeezeLeft{}, squeezeRight{};
+    XrAction grip{}, aim{}, select{}, rightGrip{}, squeezeLeft{}, squeezeRight{}, undo{};
+    bool undoPressed = false;
     XrSessionState phase{};
     XrFrameState frame{XR_TYPE_FRAME_STATE};
     XrView views[2]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
@@ -165,26 +166,31 @@ struct PcVr::State {
         action(rightGrip, XR_ACTION_TYPE_POSE_INPUT, "right_grip");
         action(squeezeLeft, XR_ACTION_TYPE_BOOLEAN_INPUT, "grab_left");
         action(squeezeRight, XR_ACTION_TYPE_BOOLEAN_INPUT, "grab_right");
+        action(undo, XR_ACTION_TYPE_BOOLEAN_INPUT, "undo");
         enum class Squeeze { None, Click, Value };
-        auto suggest = [&](const char* profile, const char* trigger, Squeeze squeeze) {
+        auto suggest = [&](const char* profile, const char* trigger, Squeeze squeeze, const char* undoButton = nullptr) {
             const bool analog = squeeze == Squeeze::Value;
             XrActionSuggestedBinding bindings[] = {
                 {grip, path("/user/hand/left/input/grip/pose")},
                 {aim, path("/user/hand/right/input/aim/pose")}, {select, path(trigger)},
                 {rightGrip, path("/user/hand/right/input/grip/pose")},
                 {squeezeLeft, path(analog ? "/user/hand/left/input/squeeze/value" : "/user/hand/left/input/squeeze/click")},
-                {squeezeRight, path(analog ? "/user/hand/right/input/squeeze/value" : "/user/hand/right/input/squeeze/click")}};
+                {squeezeRight, path(analog ? "/user/hand/right/input/squeeze/value" : "/user/hand/right/input/squeeze/click")},
+                {undo, undoButton ? path(undoButton) : XR_NULL_PATH}};
             XrInteractionProfileSuggestedBinding info{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
             info.interactionProfile = path(profile);
             info.countSuggestedBindings = squeeze == Squeeze::None ? 3 : 6; // Simple controllers have no grip buttons.
+            if (undoButton) ++info.countSuggestedBindings;
             info.suggestedBindings = bindings;
             const auto result = xrSuggestInteractionProfileBindings(instance, &info);
             if (result != XR_ERROR_PATH_UNSUPPORTED) XR_CALL(result);
         };
         suggest("/interaction_profiles/khr/simple_controller", "/user/hand/right/input/select/click", Squeeze::None);
-        suggest("/interaction_profiles/oculus/touch_controller", "/user/hand/right/input/trigger/value", Squeeze::Value);
+        suggest("/interaction_profiles/oculus/touch_controller", "/user/hand/right/input/trigger/value", Squeeze::Value,
+                "/user/hand/left/input/x/click");
         suggest("/interaction_profiles/microsoft/motion_controller", "/user/hand/right/input/trigger/value", Squeeze::Click);
-        suggest("/interaction_profiles/valve/index_controller", "/user/hand/right/input/trigger/click", Squeeze::Value);
+        suggest("/interaction_profiles/valve/index_controller", "/user/hand/right/input/trigger/click", Squeeze::Value,
+                "/user/hand/left/input/a/click");
         suggest("/interaction_profiles/htc/vive_controller", "/user/hand/right/input/trigger/click", Squeeze::Click);
         XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
         attach.countActionSets = 1;
@@ -310,6 +316,7 @@ struct PcVr::State {
     }
 
     void start(bool render) {
+        undoPressed = false;
         const bool continuing = grabbing && anchored;
         grabbing = false;
         visible = showPanel = showRay = showRing = false;
@@ -362,14 +369,15 @@ struct PcVr::State {
             return true;
         };
         XrPosef hand{};
-        auto squeezed = [&](XrAction action) {
+        auto pressed = [&](XrAction action, bool edgeOnly = false) {
             XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
             info.action = action;
             XrActionStateBoolean button{XR_TYPE_ACTION_STATE_BOOLEAN};
             XR_CALL(xrGetActionStateBoolean(session, &info, &button));
-            return button.isActive && button.currentState;
+            return button.isActive && button.currentState && (!edgeOnly || button.changedSinceLastSync);
         };
-        if (squeezed(squeezeLeft) && squeezed(squeezeRight)) {
+        undoPressed = pressed(undo, true);
+        if (pressed(squeezeLeft) && pressed(squeezeRight)) {
             XrPosef other{};
             if (pose(grip, left, hand, true) && pose(rightGrip, rightHand, other, true))
                 navigate(hand, other, continuing);
@@ -698,7 +706,11 @@ void PcVr::begin(App& app, int width, int height) {
                 io.DisplayFramebufferScale = ImVec2(float(2 * panelW) / width, float(2 * panelH) / height);
                 state_->panelHeight = panelWidth * height / width;
             }
-            pointer(app, width, height);
+            if (state_->undoPressed && !ImGui::GetTopMostPopupModal() && !ImGui::GetIO().WantTextInput) {
+                release(app);
+                state_->held = true; // A held trigger must not restart the stroke we just undid.
+                app.runInteractive([&] { app.runCommand("undo"); });
+            } else pointer(app, width, height);
             return;
         }
     } catch (const std::exception& e) {
