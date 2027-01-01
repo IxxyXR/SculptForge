@@ -45,6 +45,17 @@ On the right controller, hold A to smooth or B to invert the brush direction.
 Release the button to return to the selected brush or direction. Changing Smooth
 during a stroke starts a new undo step. Invert works within the same stroke.
 
+## Thumbsticks
+
+| Stick | Up / down | Right / left | Click |
+| --- | --- | --- | --- |
+| Right | Grow / shrink brush | Raise / lower intensity | Toggle the brush picker on the left panel |
+| Left | Increase / decrease falloff | Next / previous built-in brush | Reset canvas position, rotation and scale in front of you |
+
+Push a little for fine adjustments or farther for faster changes. Return to
+centre before switching axes. Flick to change brushes once, or hold to repeat.
+Brush cycling pauses during a stroke. Hold right A to adjust Smooth intensity.
+
 ## Two-handed canvas navigation
 
 Hold both grip buttons to grab the canvas. Move your hands together to translate it,

@@ -3,6 +3,7 @@
 #include "app/PcVr.h"
 #include "app/App.h"
 #include "app/Pickers.h"
+#include "core/Precision.h"
 #include "core/SurfaceCursor.h"
 #include "render/GL.h"
 
@@ -38,6 +39,27 @@ void check(XrResult result, const char* operation) {
 
 glm::vec3 vec(XrVector3f v) { return {v.x, v.y, v.z}; }
 glm::quat rotation(XrQuaternionf q) { return {q.w, q.x, q.y, q.z}; }
+
+struct Thumbstick {
+    enum class Axis { Blocked, Neutral, Horizontal, Vertical };
+    Axis axis = Axis::Blocked;
+
+    // Require centring after a click or loss of focus. Lock one axis per
+    // deflection so an imperfect vertical push cannot change two settings.
+    glm::vec2 read(XrVector2f v, bool enabled) {
+        const float extent = std::max(std::abs(v.x), std::abs(v.y));
+        if (!enabled) axis = Axis::Blocked;
+        else if (extent < 0.18f) axis = Axis::Neutral;
+        else if (axis == Axis::Neutral && extent > 0.25f)
+            axis = std::abs(v.x) > std::abs(v.y) ? Axis::Horizontal : Axis::Vertical;
+        if (axis == Axis::Neutral || axis == Axis::Blocked) return {};
+        const bool horizontal = axis == Axis::Horizontal;
+        const float value = horizontal ? v.x : v.y;
+        const float amount = std::clamp((std::abs(value) - 0.18f) / 0.82f, 0.0f, 1.0f);
+        const float speed = std::copysign(amount * amount, value);
+        return horizontal ? glm::vec2(speed, 0) : glm::vec2(0, speed);
+    }
+};
 
 struct Target {
     XrSwapchain chain{};
@@ -113,6 +135,12 @@ struct PcVr::State {
     bool undoPressed = false, redoPressed = false;
     XrAction smooth{}, invert{};
     XrAction resetCanvas{}, quickBrush{};
+    XrAction leftAxis{}, rightAxis{};
+    Thumbstick leftStick, rightStick;
+    XrTime previousSample = 0;
+    int cycleDirection = 0;
+    float repeatDelay = 0;
+    bool sticksActive = false;
     bool resetPressed = false, pickerPressed = false;
     SDL_Keymod brushMods = SDL_KMOD_NONE;
     XrSessionState phase{};
@@ -177,6 +205,8 @@ struct PcVr::State {
         action(invert, XR_ACTION_TYPE_BOOLEAN_INPUT, "invert");
         action(resetCanvas, XR_ACTION_TYPE_BOOLEAN_INPUT, "reset_canvas");
         action(quickBrush, XR_ACTION_TYPE_BOOLEAN_INPUT, "brush_picker");
+        action(leftAxis, XR_ACTION_TYPE_VECTOR2F_INPUT, "left_stick");
+        action(rightAxis, XR_ACTION_TYPE_VECTOR2F_INPUT, "right_stick");
         enum class Squeeze { None, Click, Value };
         enum class FaceButtons { None, Touch, Index };
         auto suggest = [&](const char* profile, const char* trigger, Squeeze squeeze, FaceButtons buttons = FaceButtons::None) {
@@ -197,6 +227,8 @@ struct PcVr::State {
                 bindings.push_back({invert, path("/user/hand/right/input/b/click")});
                 bindings.push_back({resetCanvas, path("/user/hand/left/input/thumbstick/click")});
                 bindings.push_back({quickBrush, path("/user/hand/right/input/thumbstick/click")});
+                bindings.push_back({leftAxis, path("/user/hand/left/input/thumbstick")});
+                bindings.push_back({rightAxis, path("/user/hand/right/input/thumbstick")});
             }
             XrInteractionProfileSuggestedBinding info{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
             info.interactionProfile = path(profile);
@@ -335,7 +367,52 @@ struct PcVr::State {
         grabbing = true;
     }
 
+    glm::vec2 readStick(XrAction action, Thumbstick& stick) {
+        XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
+        info.action = action;
+        XrActionStateVector2f value{XR_TYPE_ACTION_STATE_VECTOR2F};
+        XR_CALL(xrGetActionStateVector2f(session, &info, &value));
+        return stick.read(value.currentState, value.isActive);
+    }
+
+    void adjustBrush(App& app) {
+        if (!sticksActive || resetPressed || pickerPressed || undoPressed || redoPressed ||
+            pickerOpen() || ImGui::GetTopMostPopupModal() || ImGui::GetIO().WantTextInput) {
+            leftStick = rightStick = {};
+            previousSample = 0;
+            cycleDirection = 0;
+            return;
+        }
+        const float dt = previousSample
+            ? std::clamp(float(frame.predictedDisplayTime - previousSample) * 1e-9f, 0.0f, 0.05f) : 0;
+        previousSample = frame.predictedDisplayTime;
+        const auto l = readStick(leftAxis, leftStick);
+        const auto r = readStick(rightAxis, rightStick);
+        if (r.y != 0) app.radiusPx_ = clampDrawSize(app.radiusPx_ * std::exp2(2.0f * dt * r.y));
+        if (r.x != 0) {
+            float& intensity = (brushMods & SDL_KMOD_SHIFT) ? app.smoothStrength_ : app.heldIntensity();
+            intensity = std::clamp(intensity + dt * r.x, 0.01f, 1.0f);
+        }
+        if (l.y != 0) app.focalShift_ = std::clamp(app.focalShift_ + dt * l.y, -1.0f, 1.0f);
+
+        // A flick steps once. A sustained push repeats after a short pause.
+        const int direction = l.x > 0.15f ? 1 : l.x < -0.15f ? -1 : 0;
+        if (!direction || down || app.drag_ != App::Drag::None || app.strokeDraining()) {
+            cycleDirection = 0;
+            return;
+        }
+        repeatDelay -= dt;
+        if (direction == cycleDirection && repeatDelay > 0) return;
+        repeatDelay = direction == cycleDirection ? 0.4f - 0.25f * std::abs(l.x) : 0.48f;
+        cycleDirection = direction;
+        const int count = int(BrushType::Count);
+        const int next = (int(app.brush_) + direction + count) % count;
+        app.pickBrush2027(BrushType(next));
+        app.syncBrushSettings();
+    }
+
     void start(bool render) {
+        sticksActive = false;
         undoPressed = redoPressed = resetPressed = pickerPressed = false;
         brushMods = SDL_KMOD_NONE;
         const bool continuing = grabbing && anchored;
@@ -410,6 +487,7 @@ struct PcVr::State {
         }
         resetPressed = pressed(resetCanvas, true);
         pickerPressed = pressed(quickBrush, true);
+        sticksActive = true;
         if (resetPressed) recenter();
         if (pose(grip, left, hand)) {
             // Rotate about the panel centre. Its top edge points along grip-local -Z.
@@ -743,6 +821,7 @@ void PcVr::begin(App& app, int width, int height) {
                 io.DisplayFramebufferScale = ImVec2(float(2 * panelW) / width, float(2 * panelH) / height);
                 state_->panelHeight = panelWidth * height / width;
             }
+            state_->adjustBrush(app);
             if (state_->resetPressed || (state_->pickerPressed && !ImGui::GetTopMostPopupModal())) {
                 release(app);
                 state_->held = true;
