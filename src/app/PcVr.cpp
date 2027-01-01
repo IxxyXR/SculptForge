@@ -110,6 +110,8 @@ struct PcVr::State {
     XrActionSet actions{};
     XrAction grip{}, aim{}, select{}, rightGrip{}, squeezeLeft{}, squeezeRight{}, undo{}, redo{};
     bool undoPressed = false, redoPressed = false;
+    XrAction smooth{}, invert{};
+    SDL_Keymod brushMods = SDL_KMOD_NONE;
     XrSessionState phase{};
     XrFrameState frame{XR_TYPE_FRAME_STATE};
     XrView views[2]{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
@@ -168,6 +170,8 @@ struct PcVr::State {
         action(squeezeRight, XR_ACTION_TYPE_BOOLEAN_INPUT, "grab_right");
         action(undo, XR_ACTION_TYPE_BOOLEAN_INPUT, "undo");
         action(redo, XR_ACTION_TYPE_BOOLEAN_INPUT, "redo");
+        action(smooth, XR_ACTION_TYPE_BOOLEAN_INPUT, "smooth");
+        action(invert, XR_ACTION_TYPE_BOOLEAN_INPUT, "invert");
         enum class Squeeze { None, Click, Value };
         enum class FaceButtons { None, Touch, Index };
         auto suggest = [&](const char* profile, const char* trigger, Squeeze squeeze, FaceButtons buttons = FaceButtons::None) {
@@ -184,6 +188,8 @@ struct PcVr::State {
                 const bool touch = buttons == FaceButtons::Touch;
                 bindings.push_back({undo, path(touch ? "/user/hand/left/input/x/click" : "/user/hand/left/input/a/click")});
                 bindings.push_back({redo, path(touch ? "/user/hand/left/input/y/click" : "/user/hand/left/input/b/click")});
+                bindings.push_back({smooth, path("/user/hand/right/input/a/click")});
+                bindings.push_back({invert, path("/user/hand/right/input/b/click")});
             }
             XrInteractionProfileSuggestedBinding info{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
             info.interactionProfile = path(profile);
@@ -324,6 +330,7 @@ struct PcVr::State {
 
     void start(bool render) {
         undoPressed = redoPressed = false;
+        brushMods = SDL_KMOD_NONE;
         const bool continuing = grabbing && anchored;
         grabbing = false;
         visible = showPanel = showRay = showRing = false;
@@ -385,6 +392,8 @@ struct PcVr::State {
         };
         undoPressed = pressed(undo, true);
         redoPressed = pressed(redo, true);
+        if (pressed(smooth)) brushMods |= SDL_KMOD_LSHIFT;
+        if (pressed(invert)) brushMods |= SDL_KMOD_LALT;
         if (pressed(squeezeLeft) && pressed(squeezeRight)) {
             XrPosef other{};
             if (pose(grip, left, hand, true) && pose(rightGrip, rightHand, other, true))
@@ -516,6 +525,7 @@ void PcVr::release(App& app) {
     if (app.controllerCamera_) {
         app.onMouseUp();
         app.controllerCamera_.reset();
+        app.controllerMods_ = SDL_KMOD_NONE;
         state_->down = false;
         return;
     }
@@ -537,7 +547,7 @@ void PcVr::pointer(App& app, int width, int height) {
     XrActionStateBoolean click{XR_TYPE_ACTION_STATE_BOOLEAN};
     XR_CALL(xrGetActionStateBoolean(s.session, &info, &click));
     const bool pressed = click.isActive && click.currentState;
-    const bool start = pressed && !s.held;
+    bool start = pressed && !s.held;
     s.held = pressed || !click.isActive;
     const auto dir = s.tip - s.ray;
     glm::vec2 p{};
@@ -567,6 +577,13 @@ void PcVr::pointer(App& app, int width, int height) {
     }
     if (!hit && (!s.down || !s.overPanel)) {
         s.overPanel = false;
+        // Smooth is selected at stroke start. Finish with the old modifier
+        // before restarting under the held trigger. Invert changes per dab.
+        if (pressed && app.controllerCamera_ && app.drag_ == App::Drag::Stroke &&
+            ((s.brushMods ^ app.controllerMods_) & SDL_KMOD_SHIFT)) {
+            release(app);
+            start = true;
+        }
         const auto canvas = app.canvasRect();
         const auto& camera = app.camera_;
         const auto origin = s.world(camera, s.ray);
@@ -652,6 +669,7 @@ void PcVr::pointer(App& app, int width, int height) {
         }
         brush.shift = {2 * (p.x - canvas.x) / canvas.w - 1, 1 - 2 * (p.y - canvas.y) / canvas.h};
         app.controllerCamera_ = brush;
+        app.controllerMods_ = s.brushMods;
         s.strokePoint = brush.target;
         app.lastInputPen_ = false;
         app.pointerEventNs_ = SDL_GetTicksNS();

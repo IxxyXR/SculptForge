@@ -542,6 +542,7 @@ float App::strokePressure() const {
 
 SDL_Keymod App::inputMods(bool latch) const {
     SDL_Keymod mods = keyMods();
+    if (controllerCamera_ && latch) mods |= controllerMods_;
     for (int b = 1; b <= kPenButtons; ++b) {
         if (!(penButtons_ & (1u << b))) continue;
         const PenAction a = penButtonAction(b);

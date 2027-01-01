@@ -41,6 +41,10 @@ On the left controller, press X (A on Index) to undo or Y (B on Index) to redo.
 Holding either button does not repeat. If you press it during a stroke,
 release the right trigger before drawing again.
 
+On the right controller, hold A to smooth or B to invert the brush direction.
+Release the button to return to the selected brush or direction. Changing Smooth
+during a stroke starts a new undo step. Invert works within the same stroke.
+
 ## Two-handed canvas navigation
 
 Hold both grip buttons to grab the canvas. Move your hands together to translate it,

@@ -548,6 +548,7 @@ private:
     Camera camera_;
     // Tracked input can have its own viewpoint without moving the scene or the desktop lens.
     std::optional<Camera> controllerCamera_;
+    SDL_Keymod controllerMods_ = SDL_KMOD_NONE; // Held only for controller-driven tool input.
     const Camera& inputCamera() const { return controllerCamera_ ? *controllerCamera_ : camera_; }
     // Split view (SplitView.cpp, #171): the camera of the pane the pointer is not in, and that pane's auto-ortho flag.
     // The pointer's pane is always camera_ / canvasRect(): moving into the other pane swaps the two.
