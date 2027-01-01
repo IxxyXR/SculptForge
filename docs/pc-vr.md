@@ -6,7 +6,11 @@ The desktop window mirrors the left eye during stereo rendering.
 
 ## Launch
 
-Double-click `build-vr\Release\sculptforge.exe`. VR-enabled builds try OpenXR
+Download `SculptForge-PC-VR-x64.zip` from the [PC VR preview release](https://github.com/IxxyXR/SculptForge/releases/tag/pc-vr-preview)
+and extract the entire ZIP. Each successful [branch build](https://github.com/IxxyXR/SculptForge/actions/workflows/pc-vr.yml)
+updates this unsigned Windows x64 preview.
+
+Double-click `sculptforge.exe` in the extracted folder (or `build-vr\Release\sculptforge.exe` for a local build). VR-enabled builds try OpenXR
 automatically. Connect the headset and select its PC runtime before launching.
 Look forward at startup to place the scene. Keep the desktop window open and
 unminimized.
