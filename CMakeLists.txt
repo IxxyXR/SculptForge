@@ -16,7 +16,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-option(SCULPTFORGE_OPENXR "Enable experimental Windows PC VR (SF_OPENXR=1)" OFF)
+option(SCULPTFORGE_OPENXR "Enable Windows PC VR by default for interactive launches" OFF)
 option(SCULPTFORGE_BUILD_APP "Build the SculptForge desktop application" ON)
 option(SCULPTFORGE_BUILD_PYTHON "Build the Python module (import sculptforge)" OFF)
 option(SCULPTFORGE_APP_PYTHON "Python scripting in the app (the sculptforge_pyhost library, loaded on first use)" ${SCULPTFORGE_BUILD_PYTHON})

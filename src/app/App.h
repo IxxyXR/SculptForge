@@ -201,6 +201,7 @@ struct AppOptions {
     std::string benchmarkScript;
     bool throwawayProfile = false; // settings live in a temporary folder (main.cpp isolateSettings): core/UpdateCheck.h
     std::string splashShotPath; // --splash-shot FILE: the start-up splash as a PNG at --size, no window (StartupSplash.h)
+    bool desktopOnly = false; // --desktop: skip OpenXR in a VR-enabled build
 };
 
 class Demo;

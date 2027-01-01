@@ -313,7 +313,7 @@ bool App::init(const AppOptions& options) {
     glContext_ = sharedContext_;
 #ifdef SF_OPENXR
     // Some runtimes need a newer context. Keep the normal desktop fallback.
-    if (!glContext_ && PcVr::requested()) {
+    if (!glContext_ && PcVr::requested(options)) {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
         glContext_ = SDL_GL_CreateContext(window_);
@@ -1424,7 +1424,7 @@ int App::run() {
     const bool verify = verifyEnv && *verifyEnv && *verifyEnv != '0';
     const char* snapshotEnv = std::getenv("SF_MEASURE_SNAPSHOT");
 #ifdef SF_OPENXR
-    PcVr vr;
+    PcVr vr(options_);
 #endif
     while (running_) {
 #ifdef SF_OPENXR

@@ -6,12 +6,13 @@
 
 namespace sf {
 class App;
+struct AppOptions;
 
 // Lives inside App::run, while the main window's WGL context is current.
 class PcVr {
 public:
-    static bool requested();
-    PcVr();
+    static bool requested(const AppOptions& options);
+    explicit PcVr(const AppOptions& options);
     ~PcVr();
     bool enabled() const { return bool(state_); }
     bool rendering() const;

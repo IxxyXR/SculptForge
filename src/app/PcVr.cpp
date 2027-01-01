@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -579,13 +578,16 @@ struct PcVr::State {
     }
 };
 
-bool PcVr::requested() {
-    const char* env = std::getenv("SF_OPENXR");
-    return env && std::strcmp(env, "1") == 0;
+bool PcVr::requested(const AppOptions& options) {
+    // Automated runs and benchmarks must not claim the headset.
+    return !options.desktopOnly && options.renderPath.empty() && options.recordPath.empty() &&
+           options.uiTest.empty() && options.timelapsePath.empty() && options.splashShotPath.empty() &&
+           options.demo.empty() && !options.benchmark && options.benchmarkScript.empty() &&
+           options.measureIdle <= 0 && options.measureStroke <= 0 && !options.measureKeyNav;
 }
 
-PcVr::PcVr() {
-    if (!requested()) return;
+PcVr::PcVr(const AppOptions& options) {
+    if (!requested(options)) return;
     try {
         state_ = std::make_unique<State>();
         state_->init();
