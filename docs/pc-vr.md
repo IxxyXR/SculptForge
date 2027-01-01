@@ -37,8 +37,8 @@ blocks the laser so you cannot start a stroke through it. The
 panel uses its own compact layout, with the trays beside the tools and the
 stroke controls below. Move it out of the way to aim at the model.
 
-Press the lower face button on the left controller (X on Touch, A on Index)
-to undo one step. Holding it does not repeat. If you press it during a stroke,
+On the left controller, press X (A on Index) to undo or Y (B on Index) to redo.
+Holding either button does not repeat. If you press it during a stroke,
 release the right trigger before drawing again.
 
 ## Two-handed canvas navigation
