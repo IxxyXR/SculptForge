@@ -4,7 +4,22 @@ This branch uses a Windows OpenXR runtime with desktop OpenGL (WGL), a stereo he
 The headset shows the stereo scene and a two-sided control panel attached to the left grip.
 The desktop window mirrors the left eye during stereo rendering.
 
-## Build and launch
+## Launch
+
+Double-click `build-vr\Release\sculptforge.exe`. VR-enabled builds try OpenXR
+automatically. Connect the headset and select its PC runtime before launching.
+Look forward at startup to place the scene. Keep the desktop window open and
+unminimized.
+
+If the runtime reports no headset or OpenXR initialization fails, the editor
+continues in desktop mode. To skip OpenXR entirely, launch with `--desktop`
+or append that flag to a Windows shortcut's Target field.
+
+```powershell
+.\build-vr\Release\sculptforge.exe --desktop
+```
+
+## Build
 
 Use the [normal build prerequisites](building.md) and Visual Studio 2022 with Desktop development with C++.
 The commands below assume a bootstrapped vcpkg checkout with VCPKG_ROOT set in PowerShell.
@@ -16,16 +31,11 @@ cd SculptForge
 & "$env:VCPKG_ROOT\vcpkg.exe" install openxr-loader:x64-windows
 cmake -S . -B build-vr -G "Visual Studio 17 2022" -A x64 -DSCULPTFORGE_OPENXR=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 cmake --build build-vr --config Release --target sculptforge --parallel 4
-$env:SF_OPENXR = "1"
-.\build-vr\Release\sculptforge.exe
 ```
 
-Connect the headset and set its PC runtime as the active OpenXR runtime before launching. Look forward at startup
-to place the scene. Keep the desktop window open and unminimized. Use a single perspective view for the first test.
-Remove the launch flag with `Remove-Item Env:SF_OPENXR` to run the same binary in desktop mode.
 The default CMake build leaves out OpenXR entirely. A VR build needs the loader DLL even in desktop mode.
 
-If VR initialization fails, the editor continues on the desktop. Look for `OpenXR unavailable` in SDL logging.
+If VR initialization fails, look for `OpenXR unavailable` in SDL logging.
 Check that the runtime supports `XR_KHR_opengl_enable` and that the headset and editor use the same GPU.
 For console diagnostics, build and run RelWithDebInfo in place of Release.
 
