@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/PcVr.h"
 #include "app/App.h"
+#include "app/Pickers.h"
 #include "core/SurfaceCursor.h"
 #include "render/GL.h"
 
@@ -111,6 +112,8 @@ struct PcVr::State {
     XrAction grip{}, aim{}, select{}, rightGrip{}, squeezeLeft{}, squeezeRight{}, undo{}, redo{};
     bool undoPressed = false, redoPressed = false;
     XrAction smooth{}, invert{};
+    XrAction resetCanvas{}, quickBrush{};
+    bool resetPressed = false, pickerPressed = false;
     SDL_Keymod brushMods = SDL_KMOD_NONE;
     XrSessionState phase{};
     XrFrameState frame{XR_TYPE_FRAME_STATE};
@@ -172,6 +175,8 @@ struct PcVr::State {
         action(redo, XR_ACTION_TYPE_BOOLEAN_INPUT, "redo");
         action(smooth, XR_ACTION_TYPE_BOOLEAN_INPUT, "smooth");
         action(invert, XR_ACTION_TYPE_BOOLEAN_INPUT, "invert");
+        action(resetCanvas, XR_ACTION_TYPE_BOOLEAN_INPUT, "reset_canvas");
+        action(quickBrush, XR_ACTION_TYPE_BOOLEAN_INPUT, "brush_picker");
         enum class Squeeze { None, Click, Value };
         enum class FaceButtons { None, Touch, Index };
         auto suggest = [&](const char* profile, const char* trigger, Squeeze squeeze, FaceButtons buttons = FaceButtons::None) {
@@ -190,6 +195,8 @@ struct PcVr::State {
                 bindings.push_back({redo, path(touch ? "/user/hand/left/input/y/click" : "/user/hand/left/input/b/click")});
                 bindings.push_back({smooth, path("/user/hand/right/input/a/click")});
                 bindings.push_back({invert, path("/user/hand/right/input/b/click")});
+                bindings.push_back({resetCanvas, path("/user/hand/left/input/thumbstick/click")});
+                bindings.push_back({quickBrush, path("/user/hand/right/input/thumbstick/click")});
             }
             XrInteractionProfileSuggestedBinding info{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
             info.interactionProfile = path(profile);
@@ -329,7 +336,7 @@ struct PcVr::State {
     }
 
     void start(bool render) {
-        undoPressed = redoPressed = false;
+        undoPressed = redoPressed = resetPressed = pickerPressed = false;
         brushMods = SDL_KMOD_NONE;
         const bool continuing = grabbing && anchored;
         grabbing = false;
@@ -352,13 +359,14 @@ struct PcVr::State {
         if (count != 2 || (state.viewStateFlags & valid) != valid) return;
         visible = true;
         const auto head = 0.5f * (vec(views[0].pose.position) + vec(views[1].pose.position));
-        if (!anchored) {
+        auto recenter = [&] {
             const auto forward = rotation(views[0].pose.orientation) * glm::vec3(0, 0, -1);
             heading = glm::angleAxis(std::atan2(-forward.x, -forward.z), glm::vec3(0, 1, 0));
             anchor = head;
             scale = 1;
             anchored = true;
-        }
+        };
+        if (!anchored) recenter();
         if (phase != XR_SESSION_STATE_FOCUSED) return;
         XrActiveActionSet active{actions, XR_NULL_PATH};
         XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
@@ -400,6 +408,9 @@ struct PcVr::State {
                 navigate(hand, other, continuing);
             return; // Hide the panel and ray, ending any active pointer drag.
         }
+        resetPressed = pressed(resetCanvas, true);
+        pickerPressed = pressed(quickBrush, true);
+        if (resetPressed) recenter();
         if (pose(grip, left, hand)) {
             // Rotate about the panel centre. Its top edge points along grip-local -Z.
             const auto gripRotation = rotation(hand.orientation);
@@ -732,7 +743,11 @@ void PcVr::begin(App& app, int width, int height) {
                 io.DisplayFramebufferScale = ImVec2(float(2 * panelW) / width, float(2 * panelH) / height);
                 state_->panelHeight = panelWidth * height / width;
             }
-            if (state_->undoPressed != state_->redoPressed && !ImGui::GetTopMostPopupModal() && !ImGui::GetIO().WantTextInput) {
+            if (state_->resetPressed || (state_->pickerPressed && !ImGui::GetTopMostPopupModal())) {
+                release(app);
+                state_->held = true;
+                if (!state_->resetPressed) openPicker(Picker::Brush, {width * 0.1f, height * 0.04f});
+            } else if (state_->undoPressed != state_->redoPressed && !ImGui::GetTopMostPopupModal() && !ImGui::GetIO().WantTextInput) {
                 release(app);
                 state_->held = true; // A held trigger must not restart the stroke we just undid.
                 app.runInteractive([&] { app.runCommand(state_->redoPressed ? "redo" : "undo"); });
